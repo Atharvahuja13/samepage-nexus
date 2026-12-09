@@ -135,7 +135,7 @@ describe("local HTTP authentication and workspace boundaries", () => {
 
   test("isolates registered workspaces and persists password hashes instead of plaintext", async () => {
     const a = await requestJson("/api/auth/register", {
-      method: "POST", body: { name: "Avery One", password: "Private-Password-101" }
+      method: "POST", body: { name: "  Avery   One  ", password: "Private-Password-101" }
     });
     const b = await requestJson("/api/auth/register", {
       method: "POST", body: { name: "Blake Two", password: "Private-Password-202" }
