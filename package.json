@@ -1,0 +1,21 @@
+{
+  "name": "samepage-nexus",
+  "version": "0.1.0",
+  "private": false,
+  "type": "module",
+  "description": "Local-first decision intelligence for teams, powered by Relate.",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node src/server.mjs",
+    "dev": "node --watch src/server.mjs",
+    "demo": "node scripts/demo.mjs",
+    "build": "node scripts/build-check.mjs",
+    "typecheck": "node scripts/typecheck.mjs",
+    "test": "node --test",
+    "benchmark": "node scripts/benchmark.mjs",
+    "verify:relate": "node scripts/verify-relate.mjs"
+  },
+  "dependencies": {
+    "@relate/relate": "1.5.0"
+  }
+}

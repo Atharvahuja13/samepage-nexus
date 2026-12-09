@@ -1,0 +1,10 @@
+{
+  "name": "SamePage Nexus",
+  "short_name": "Nexus",
+  "description": "Local-first decision intelligence for teams.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f5f4ef",
+  "theme_color": "#f5f4ef",
+  "icons": [{ "src": "/mark.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}

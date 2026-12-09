@@ -1,0 +1,10 @@
+node_modules/
+.DS_Store
+.env
+.env.*
+data/users.json
+data/workspaces/*
+!data/workspaces/helios-demo.rl
+data/sessions.json
+*.log
+coverage/

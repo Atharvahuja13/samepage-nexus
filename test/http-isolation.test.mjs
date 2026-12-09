@@ -1,0 +1,491 @@
+import assert from "node:assert/strict";
+import { after, before, describe, test } from "node:test";
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+let fixtureRoot;
+let server;
+let baseUrl;
+
+async function requestJson(route, { method = "GET", body, cookie, origin } = {}) {
+  const headers = {};
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  if (cookie) headers.Cookie = cookie;
+  if (origin) headers.Origin = origin;
+  const response = await fetch(`${baseUrl}${route}`, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body)
+  });
+  const json = await response.json();
+  const setCookie = response.headers.get("set-cookie");
+  return { response, json, cookie: setCookie?.split(";", 1)[0] };
+}
+
+describe("local HTTP authentication and workspace boundaries", () => {
+  before(async () => {
+    fixtureRoot = mkdtempSync(path.join(os.tmpdir(), "samepage-nexus-http-test-"));
+    cpSync(path.join(ROOT, "src"), path.join(fixtureRoot, "src"), { recursive: true });
+    cpSync(path.join(ROOT, "public"), path.join(fixtureRoot, "public"), { recursive: true });
+    cpSync(path.join(ROOT, "package.json"), path.join(fixtureRoot, "package.json"));
+    symlinkSync(path.join(ROOT, "node_modules"), path.join(fixtureRoot, "node_modules"), "dir");
+    const serverModule = pathToFileURL(path.join(fixtureRoot, "src", "server.mjs")).href;
+    const { startServer } = await import(`${serverModule}?suite=${Date.now()}`);
+    server = await startServer({ demo: true, port: 0 });
+    baseUrl = `http://127.0.0.1:${server.address().port}`;
+  });
+
+  after(async () => {
+    if (server?.listening) {
+      server.closeAllConnections?.();
+      await new Promise((resolve) => server.close(resolve));
+    }
+    if (fixtureRoot) rmSync(fixtureRoot, { recursive: true, force: true });
+  });
+
+  test("serves offline health and rejects requests from another origin", async () => {
+    const health = await requestJson("/api/health");
+    assert.equal(health.response.status, 200);
+    assert.equal(health.json.ok, true);
+    assert.equal(health.json.offline, true);
+    assert.equal(health.json.relateVersion, "1.5.0");
+    assert.equal(server.address().address, "127.0.0.1", "the service binds only to loopback");
+
+    const blocked = await requestJson("/api/demo/start", {
+      method: "POST",
+      body: {},
+      origin: "https://untrusted.example"
+    });
+    assert.equal(blocked.response.status, 403);
+  });
+
+  test("requires a session and keeps sample identity switching on synthetic data", async () => {
+    const anonymous = await requestJson("/api/state");
+    assert.equal(anonymous.response.status, 401);
+
+    const demo = await requestJson("/api/demo/start", { method: "POST", body: {} });
+    assert.equal(demo.response.status, 200);
+    assert.match(demo.cookie, /^nexus_session=/);
+    assert.match(demo.response.headers.get("set-cookie"), /HttpOnly/);
+    assert.match(demo.response.headers.get("set-cookie"), /SameSite=Strict/);
+
+    const state = await requestJson("/api/state", { cookie: demo.cookie });
+    assert.equal(state.response.status, 200);
+    assert.equal(state.json.identity.demo, true);
+    assert.equal(state.json.workspaceName, "Project Helios");
+    assert.ok(state.json.tasks.length >= 5);
+    assert.ok(state.json.decisions.length >= 4);
+    assert.ok(state.json.graph.bytes > 0);
+    assert.ok(existsSync(state.json.graph.path), "the demonstration graph is stored in a persistent Relate file");
+    assert.ok(state.json.graph.path.endsWith(".rl"));
+
+    const switched = await requestJson("/api/demo/person", {
+      method: "POST", body: { personId: "person-priya" }, cookie: demo.cookie
+    });
+    assert.equal(switched.response.status, 200);
+    assert.equal(switched.json.identity.displayName, "Priya Rao");
+
+    const forbiddenImport = await requestJson("/api/graph/pack/import", {
+      method: "POST", body: { pack: { format: "samepage-nexus-graph-pack", version: 1, nodes: [], relationships: [] } }, cookie: demo.cookie
+    });
+    assert.equal(forbiddenImport.response.status, 403, "sample data cannot be overwritten through import");
+  });
+
+  test("gives each sample session a separate persistent Relate workspace", async () => {
+    const first = await requestJson("/api/demo/start", { method: "POST", body: {} });
+    const second = await requestJson("/api/demo/start", { method: "POST", body: {} });
+    assert.equal(first.response.status, 200);
+    assert.equal(second.response.status, 200);
+    assert.notEqual(first.cookie, second.cookie);
+
+    const firstState = await requestJson("/api/state", { cookie: first.cookie });
+    const secondState = await requestJson("/api/state", { cookie: second.cookie });
+    assert.equal(firstState.response.status, 200);
+    assert.equal(secondState.response.status, 200);
+    assert.notEqual(firstState.json.workspaces[0].id, secondState.json.workspaces[0].id);
+    assert.notEqual(firstState.json.graph.path, secondState.json.graph.path);
+    for (const state of [firstState, secondState]) {
+      assert.ok(state.json.graph.path.endsWith(".rl"));
+      assert.ok(state.json.graph.bytes > 0);
+      assert.ok(existsSync(state.json.graph.path));
+      assert.ok(state.json.decisions.some((decision) => decision.id === "decision-auth-v1"));
+    }
+
+    const mutation = await requestJson("/api/decision/change", {
+      method: "POST",
+      body: {
+        decisionId: "decision-auth-v1",
+        value: "Passkey sign-in",
+        reason: "This isolated session is checking a different pilot choice."
+      },
+      cookie: first.cookie
+    });
+    assert.equal(mutation.response.status, 200);
+    const firstAfter = await requestJson("/api/state", { cookie: first.cookie });
+    const secondAfter = await requestJson("/api/state", { cookie: second.cookie });
+    assert.ok(firstAfter.json.decisions.some((decision) => decision.id === mutation.json.decision.id));
+    assert.equal(firstAfter.json.decisions.find((decision) => decision.id === mutation.json.decision.id).properties.value, "Passkey sign-in");
+    assert.ok(secondAfter.json.decisions.some((decision) => decision.id === "decision-auth-v1"));
+    assert.equal(secondAfter.json.decisions.find((decision) => decision.id === "decision-auth-v1").properties.value, "Email magic link");
+    assert.ok(!secondAfter.json.decisions.some((decision) => decision.id === mutation.json.decision.id), "a write in one demo session is invisible to the other");
+  });
+
+  test("isolates registered workspaces and persists password hashes instead of plaintext", async () => {
+    const a = await requestJson("/api/auth/register", {
+      method: "POST", body: { name: "Avery One", password: "Private-Password-101" }
+    });
+    const b = await requestJson("/api/auth/register", {
+      method: "POST", body: { name: "Blake Two", password: "Private-Password-202" }
+    });
+    assert.equal(a.response.status, 201);
+    assert.equal(b.response.status, 201);
+    assert.ok(a.cookie && b.cookie);
+    assert.notEqual(a.json.workspace.id, b.json.workspace.id);
+
+    const aState = await requestJson("/api/state", { cookie: a.cookie });
+    const bState = await requestJson("/api/state", { cookie: b.cookie });
+    assert.equal(aState.response.status, 200);
+    assert.equal(bState.response.status, 200);
+    assert.equal(aState.json.workspaceName, "Avery One's workspace");
+    assert.equal(bState.json.workspaceName, "Blake Two's workspace");
+    assert.notEqual(aState.json.project.id, bState.json.project.id);
+    assert.deepEqual(aState.json.workspaces.map((workspace) => workspace.id), [a.json.workspace.id]);
+    assert.deepEqual(bState.json.workspaces.map((workspace) => workspace.id), [b.json.workspace.id]);
+
+    const crossWorkspace = await requestJson("/api/workspace/switch", {
+      method: "POST", body: { workspaceId: b.json.workspace.id }, cookie: a.cookie
+    });
+    assert.equal(crossWorkspace.response.status, 403);
+    const stillA = await requestJson("/api/state", { cookie: a.cookie });
+    assert.equal(stillA.json.workspaceName, "Avery One's workspace");
+    assert.deepEqual(stillA.json.workspaces.map((workspace) => workspace.id), [a.json.workspace.id]);
+
+    const usersPath = path.join(fixtureRoot, "data", "users.json");
+    const usersStore = readFileSync(usersPath, "utf8");
+    assert.ok(!usersStore.includes("Private-Password-101"));
+    assert.ok(!usersStore.includes("Private-Password-202"));
+    const savedUsers = JSON.parse(usersStore).users;
+    assert.ok(savedUsers.every((user) => user.password?.salt && user.password?.hash));
+
+    for (const registration of [a, b]) {
+      const graphInfo = await requestJson("/api/graph/info", { cookie: registration.cookie });
+      assert.equal(graphInfo.response.status, 200);
+      assert.ok(graphInfo.json.bytes > 0);
+      assert.ok(existsSync(graphInfo.json.path));
+      assert.equal(statSync(graphInfo.json.path).isFile(), true);
+    }
+  });
+
+  test("uses one-time, workspace-scoped invites and expires invalid invite attempts safely", async () => {
+    const owner = await requestJson("/api/auth/register", {
+      method: "POST", body: { name: "Casey Owner", password: "Owner-Password-303" }
+    });
+    const invite = await requestJson("/api/workspace/invite", { method: "POST", body: {}, cookie: owner.cookie });
+    assert.equal(invite.response.status, 201);
+    assert.match(invite.json.code, /^NEXUS-[A-F0-9]{12}$/);
+
+    const member = await requestJson("/api/auth/register", {
+      method: "POST", body: { name: "Drew Member", password: "Member-Password-404", inviteCode: invite.json.code }
+    });
+    assert.equal(member.response.status, 201);
+    assert.equal(member.json.workspace.id, owner.json.workspace.id);
+    assert.equal(member.json.joinedByInvite, true);
+
+    const reuse = await requestJson("/api/auth/register", {
+      method: "POST", body: { name: "Elliot Reuse", password: "Reuse-Password-505", inviteCode: invite.json.code }
+    });
+    assert.equal(reuse.response.status, 400);
+    assert.match(reuse.json.error, /invalid, expired, or already used/i);
+  });
+
+  test("clears a logged-out session", async () => {
+    const account = await requestJson("/api/auth/register", {
+      method: "POST", body: { name: "Jordan Logout", password: "Logout-Password-606" }
+    });
+    const loggedOut = await requestJson("/api/auth/logout", { method: "POST", body: {}, cookie: account.cookie });
+    assert.equal(loggedOut.response.status, 200);
+    assert.match(loggedOut.response.headers.get("set-cookie"), /Max-Age=0/);
+    const state = await requestJson("/api/state", { cookie: account.cookie });
+    assert.equal(state.response.status, 401);
+  });
+
+  test("creates evidence-backed decisions and tasks, then edits task history safely", async () => {
+    const account = await requestJson("/api/auth/register", {
+      method: "POST", body: { name: "Morgan Author", password: "Author-Password-707" }
+    });
+    assert.equal(account.response.status, 201);
+    const state = await requestJson("/api/state", { cookie: account.cookie });
+    const decisionResult = await requestJson("/api/decisions", {
+      method: "POST",
+      cookie: account.cookie,
+      body: {
+        title: "Pilot authentication mode",
+        topicKey: "auth-mode",
+        value: "Email magic link",
+        reason: "Use the flow already supported by the callback.",
+        evidenceText: "The approved pilot brief requests email magic links."
+      }
+    });
+    assert.equal(decisionResult.response.status, 201);
+    const decision = decisionResult.json.decision;
+    assert.ok(decision.id.startsWith("decision-"));
+    assert.equal(decision.properties.status, "proposed");
+    assert.equal(decision.properties.value, "Email magic link");
+
+    const taskResult = await requestJson("/api/tasks", {
+      method: "POST",
+      cookie: account.cookie,
+      body: {
+        title: "Build the mobile callback screen",
+        dueAt: "2026-12-15",
+        status: "planned",
+        ownerPersonId: state.json.identity.personId,
+        dependsOnDecisionId: decision.id,
+        commitmentKey: "mobile-callback-screen",
+        evidenceText: "The mobile implementation plan calls for this callback screen."
+      }
+    });
+    assert.equal(taskResult.response.status, 201);
+    const task = taskResult.json.task;
+    assert.ok(task.id.startsWith("task-"));
+    assert.equal(task.properties.status, "planned");
+    assert.equal(task.properties.dueAt, "2026-12-15");
+
+    const graph = await requestJson("/api/map", { cookie: account.cookie });
+    assert.equal(graph.json.nodes.filter((node) => node.labels?.includes("Task") && node.id === task.id).length, 1, "evidence must attach to the created task node rather than a duplicate with the same ID");
+    const dependency = graph.json.edges.find((edge) => edge.source === task.id && edge.target === decision.id && edge.type === "DEPENDS_ON");
+    assert.ok(dependency, "the task points to its prerequisite decision");
+    assert.ok(dependency.properties.evidenceId);
+    assert.ok(graph.json.edges.some((edge) => edge.source === state.json.identity.personId && edge.target === task.id && edge.type === "OWNS"));
+    const taskEvidence = graph.json.nodes.find((node) => node.id === dependency.properties.evidenceId);
+    assert.equal(taskEvidence.properties.quote, "The mobile implementation plan calls for this callback screen.");
+
+    const ripple = await requestJson("/api/decision/ripple", {
+      method: "POST", cookie: account.cookie,
+      body: { decisionId: decision.id, proposedValue: "Passkey sign-in" }
+    });
+    assert.equal(ripple.response.status, 200);
+    const impact = ripple.json.impacts.find((item) => item.id === task.id);
+    assert.ok(impact, "creating a decision reveals its dependent task through graph traversal");
+    assert.equal(impact.hops, 1);
+    assert.equal(impact.certainty, "confirmed");
+    assert.ok(ripple.json.evidence.some((item) => item.id === dependency.properties.evidenceId));
+
+    const updated = await requestJson(`/api/tasks/${encodeURIComponent(task.id)}`, {
+      method: "PATCH", cookie: account.cookie,
+      body: { title: "Build and verify the mobile callback screen", dueAt: "2026-12-16", status: "blocked", reason: "Waiting for the partner callback contract." }
+    });
+    assert.equal(updated.response.status, 200);
+    assert.equal(updated.json.task.properties.title, "Build and verify the mobile callback screen");
+    assert.equal(updated.json.task.properties.dueAt, "2026-12-16");
+    assert.equal(updated.json.task.properties.status, "blocked");
+    const updatedGraph = await requestJson("/api/map", { cookie: account.cookie });
+    assert.equal(updatedGraph.json.nodes.filter((node) => node.labels?.includes("Task") && node.id === task.id).length, 1, "a task update must preserve the original task node");
+    const updateEvidence = updatedGraph.json.nodes.find((node) => node.labels.includes("Artifact") && node.properties.quote === "Waiting for the partner callback contract.");
+    assert.ok(updateEvidence, "task edits retain their reason as linked evidence");
+    assert.ok(updatedGraph.json.edges.some((edge) => edge.source === updateEvidence.id && edge.target === task.id && edge.type === "EVIDENCES"));
+
+    const cancelled = await requestJson(`/api/tasks/${encodeURIComponent(task.id)}`, {
+      method: "PATCH", cookie: account.cookie, body: { status: "cancelled", reason: "The task is no longer required." }
+    });
+    assert.equal(cancelled.response.status, 200);
+    const editCancelled = await requestJson(`/api/tasks/${encodeURIComponent(task.id)}`, {
+      method: "PATCH", cookie: account.cookie, body: { title: "Should not edit a cancelled task" }
+    });
+    assert.equal(editCancelled.response.status, 409);
+  });
+
+  test("approves a current decision proposal and records the approver", async () => {
+    const account = await requestJson("/api/auth/register", {
+      method: "POST", body: { name: "Morgan Approver", password: "Approval-Password-909" }
+    });
+    assert.equal(account.response.status, 201);
+    const proposal = await requestJson("/api/decisions", {
+      method: "POST", cookie: account.cookie,
+      body: {
+        title: "Pilot data retention",
+        topicKey: "retention-policy",
+        value: "Keep pilot records for 30 days",
+        evidenceText: "The signed pilot agreement specifies a 30-day retention period."
+      }
+    });
+    assert.equal(proposal.response.status, 201);
+    assert.equal(proposal.json.decision.properties.status, "proposed");
+    const identity = await requestJson("/api/state", { cookie: account.cookie });
+    assert.equal(identity.response.status, 200);
+
+    const approved = await requestJson(`/api/decisions/${encodeURIComponent(proposal.json.decision.id)}/approve`, {
+      method: "POST", cookie: account.cookie, body: {}
+    });
+    assert.equal(approved.response.status, 200);
+    assert.equal(approved.json.decision.id, proposal.json.decision.id);
+    assert.equal(approved.json.decision.properties.status, "approved");
+    assert.equal(approved.json.decision.properties.approvedBy, "Morgan Approver");
+    assert.equal(approved.json.decision.properties.approvedByUserId, approved.json.decision.properties.actorUserId);
+    assert.ok(Date.parse(approved.json.decision.properties.approvedAt));
+
+    const graph = await requestJson("/api/map", { cookie: account.cookie });
+    assert.ok(graph.json.edges.some((edge) =>
+      edge.source === identity.json.identity.personId &&
+      edge.target === proposal.json.decision.id && edge.type === "APPROVED"
+    ), "the approval is a typed relationship in the persistent graph");
+
+    const repeatApproval = await requestJson(`/api/decisions/${encodeURIComponent(proposal.json.decision.id)}/approve`, {
+      method: "POST", cookie: account.cookie, body: {}
+    });
+    assert.equal(repeatApproval.response.status, 409, "an already approved decision is not approved a second time");
+  });
+
+  test("detects conflicting task deadlines from linked evidence and tracks resolution acknowledgement", async () => {
+    const account = await requestJson("/api/auth/register", {
+      method: "POST", body: { name: "Taylor Deadline", password: "Deadline-Password-808" }
+    });
+    assert.equal(account.response.status, 201);
+    const state = await requestJson("/api/state", { cookie: account.cookie });
+    const decisionResult = await requestJson("/api/decisions", {
+      method: "POST", cookie: account.cookie,
+      body: {
+        title: "Partner API freeze policy", topicKey: "partner-api-freeze", value: "One approved date",
+        evidenceText: "The signed pilot note requires one confirmed partner API date."
+      }
+    });
+    assert.equal(decisionResult.response.status, 201);
+    const decisionId = decisionResult.json.decision.id;
+    const commitmentKey = "partner-api-freeze";
+    const firstText = "Signed partner note commits the API freeze to 18 December.";
+    const secondText = "Engineering follow-up commits the same API freeze to 22 December.";
+
+    const firstTask = await requestJson("/api/tasks", {
+      method: "POST", cookie: account.cookie,
+      body: {
+        title: "Freeze partner API for review", dueAt: "2026-12-18", status: "planned",
+        ownerPersonId: state.json.identity.personId, dependsOnDecisionId: decisionId,
+        commitmentKey, evidenceText: firstText
+      }
+    });
+    const secondTask = await requestJson("/api/tasks", {
+      method: "POST", cookie: account.cookie,
+      body: {
+        title: "Freeze partner API for review", dueAt: "2026-12-22", status: "in_progress",
+        ownerPersonId: state.json.identity.personId, dependsOnDecisionId: decisionId,
+        commitmentKey, evidenceText: secondText
+      }
+    });
+    assert.equal(firstTask.response.status, 201);
+    assert.equal(secondTask.response.status, 201);
+
+    const scan = await requestJson("/api/contradictions/scan", { method: "POST", body: {}, cookie: account.cookie });
+    assert.equal(scan.response.status, 200);
+    const conflict = scan.json.contradictions.find((item) => [item.properties?.recordAId, item.properties?.recordBId].includes(firstTask.json.task.id) && [item.properties?.recordAId, item.properties?.recordBId].includes(secondTask.json.task.id));
+    assert.ok(conflict, `the same commitment with two due dates is identified as a structured contradiction; rules found: ${scan.json.contradictions.map((item) => item.properties?.rule).join(", ")}`);
+    assert.equal(conflict.properties.rule, "same_commitment_different_due_date");
+    assert.equal(conflict.properties.recordAType, "Task");
+    assert.equal(conflict.properties.recordBType, "Task");
+    assert.equal(conflict.properties.topicKey, commitmentKey);
+    assert.match(conflict.properties.evidenceA + conflict.properties.evidenceB, /18 December|22 December/);
+
+    const resolved = await requestJson(`/api/contradictions/${encodeURIComponent(conflict.id)}/resolve`, {
+      method: "POST", cookie: account.cookie,
+      body: { winningRecordId: firstTask.json.task.id, note: "Use the signed partner date of 18 December." }
+    });
+    assert.equal(resolved.response.status, 200);
+    assert.equal(resolved.json.status, "resolved");
+    const afterResolution = await requestJson("/api/state", { cookie: account.cookie });
+    assert.equal(afterResolution.json.tasks.find((task) => task.id === firstTask.json.task.id).properties.status, "planned");
+    assert.equal(afterResolution.json.tasks.find((task) => task.id === secondTask.json.task.id).properties.status, "cancelled");
+    const savedConflict = afterResolution.json.contradictions.find((item) => item.id === conflict.id);
+    assert.equal(savedConflict.properties.status, "resolved");
+
+    const resolutionNotice = afterResolution.json.notifications.find((item) => item.properties?.kind === "resolution" && item.properties?.status === "pending");
+    assert.ok(resolutionNotice, "the affected owner receives a resolution notice");
+    const ack = await requestJson(`/api/notifications/${encodeURIComponent(resolutionNotice.id)}/ack`, {
+      method: "POST", cookie: account.cookie
+    });
+    assert.equal(ack.response.status, 200);
+    assert.equal(ack.json.status, "acknowledged");
+    const afterAck = await requestJson("/api/state", { cookie: account.cookie });
+    assert.equal(afterAck.json.notifications.find((item) => item.id === resolutionNotice.id).properties.status, "acknowledged");
+
+    const nextTask = await requestJson("/api/tasks", {
+      method: "POST", cookie: account.cookie,
+      body: {
+        title: "Freeze partner API after contract update", dueAt: "2026-12-20", status: "planned",
+        ownerPersonId: state.json.identity.personId, dependsOnDecisionId: decisionId,
+        commitmentKey, evidenceText: "The revised engineering note commits the follow-up freeze to 20 December."
+      }
+    });
+    assert.equal(nextTask.response.status, 201);
+    const rescanned = await requestJson("/api/contradictions/scan", { method: "POST", body: {}, cookie: account.cookie });
+    const resolvedHistory = rescanned.json.contradictions.find((item) => item.id === conflict.id);
+    const newConflict = rescanned.json.contradictions.find((item) =>
+      item.properties?.rule === "same_commitment_different_due_date" &&
+      [item.properties.recordAId, item.properties.recordBId].includes(firstTask.json.task.id) &&
+      [item.properties.recordAId, item.properties.recordBId].includes(nextTask.json.task.id)
+    );
+    assert.equal(resolvedHistory.properties.status, "resolved", "a resolved conflict remains in history");
+    assert.ok(newConflict, "a later conflicting commitment is a distinct candidate");
+    assert.equal(newConflict.properties.status, "open");
+    assert.notEqual(newConflict.id, conflict.id, "new conflicting state has its own lifecycle record");
+  });
+
+  test("clears a stale deadline contradiction and reopens it if the dates conflict again", async () => {
+    const account = await requestJson("/api/auth/register", {
+      method: "POST", body: { name: "Riley Lifecycle", password: "Lifecycle-Password-101" }
+    });
+    assert.equal(account.response.status, 201);
+    const state = await requestJson("/api/state", { cookie: account.cookie });
+    const decision = await requestJson("/api/decisions", {
+      method: "POST", cookie: account.cookie,
+      body: {
+        title: "Support deadline policy", topicKey: "support-deadline", value: "Use the agreed date",
+        evidenceText: "The support schedule must use the date confirmed by the team."
+      }
+    });
+    assert.equal(decision.response.status, 201);
+    const commitmentKey = "support-readiness-review";
+    const makeTask = (title, dueAt, evidenceText) => requestJson("/api/tasks", {
+      method: "POST", cookie: account.cookie,
+      body: {
+        title, dueAt, status: "planned", ownerPersonId: state.json.identity.personId,
+        dependsOnDecisionId: decision.json.decision.id, commitmentKey, evidenceText
+      }
+    });
+    const first = await makeTask("Complete support readiness review", "2026-12-18", "Support notes commit the review to 18 December.");
+    const second = await makeTask("Complete support readiness review", "2026-12-22", "Engineering notes commit the same review to 22 December.");
+    assert.equal(first.response.status, 201);
+    assert.equal(second.response.status, 201);
+    const pairFor = (contradictions) => contradictions.find((item) =>
+      item.properties?.rule === "same_commitment_different_due_date" &&
+      [item.properties.recordAId, item.properties.recordBId].includes(first.json.task.id) &&
+      [item.properties.recordAId, item.properties.recordBId].includes(second.json.task.id)
+    );
+
+    const initialScan = await requestJson("/api/contradictions/scan", { method: "POST", body: {}, cookie: account.cookie });
+    const original = pairFor(initialScan.json.contradictions);
+    assert.ok(original);
+    assert.equal(original.properties.status, "open");
+
+    const alignDates = await requestJson(`/api/tasks/${encodeURIComponent(second.json.task.id)}`, {
+      method: "PATCH", cookie: account.cookie,
+      body: { dueAt: "2026-12-18", reason: "Both owners confirmed the 18 December date." }
+    });
+    assert.equal(alignDates.response.status, 200);
+    const clearedScan = await requestJson("/api/contradictions/scan", { method: "POST", body: {}, cookie: account.cookie });
+    const cleared = pairFor(clearedScan.json.contradictions);
+    assert.equal(cleared.properties.status, "cleared", "the radar retires a candidate when its records stop conflicting");
+    assert.ok(cleared.properties.clearedAt);
+
+    const divergeDates = await requestJson(`/api/tasks/${encodeURIComponent(second.json.task.id)}`, {
+      method: "PATCH", cookie: account.cookie,
+      body: { dueAt: "2026-12-22", reason: "The partner moved the engineering commitment to 22 December." }
+    });
+    assert.equal(divergeDates.response.status, 200);
+    const reopenedScan = await requestJson("/api/contradictions/scan", { method: "POST", body: {}, cookie: account.cookie });
+    const reopened = pairFor(reopenedScan.json.contradictions);
+    assert.equal(reopened.properties.status, "open", "a cleared candidate reopens when the same conflict returns");
+    assert.equal(reopened.id, original.id, "the same records and conflicting values reuse their lifecycle record");
+  });
+});
