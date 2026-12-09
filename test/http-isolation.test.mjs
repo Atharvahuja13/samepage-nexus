@@ -142,6 +142,7 @@ describe("local HTTP authentication and workspace boundaries", () => {
     });
     assert.equal(a.response.status, 201);
     assert.equal(b.response.status, 201);
+    assert.equal(a.json.workspace.name, "Avery One's workspace", "registration normalizes leading, trailing, and repeated whitespace");
     assert.ok(a.cookie && b.cookie);
     assert.notEqual(a.json.workspace.id, b.json.workspace.id);
 
