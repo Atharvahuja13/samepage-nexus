@@ -58,7 +58,7 @@ export function createDemoSession(personId = "person-ari") {
 }
 
 export function registerAccount({ name, password, inviteCode }) {
-  const cleanName = String(name ?? "").trim().replace(/\\s+/g, " ");
+  const cleanName = String(name ?? "").trim().replace(/\s+/g, " ");
   if (cleanName.length < 2 || cleanName.length > 48) throw Object.assign(new Error("Use a name between 2 and 48 characters."), { status: 400 });
   if (!validatePassword(password)) throw Object.assign(new Error("Use a password between 12 and 128 characters."), { status: 400 });
   const state = readState();
