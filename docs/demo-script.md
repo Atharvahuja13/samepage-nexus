@@ -17,19 +17,19 @@ Open the printed local address and choose **Open sample workspace**. Do not reco
 
 | Time | Screen action | Narration cue |
 | --- | --- | --- |
-| 0:00–0:09 | Start on the Project Helios overview. | “A small team decision can quietly change work several steps away. SamePage Nexus makes those dependencies visible before the team commits.” |
-| 0:09–0:27 | Open **Alternate realities**. Select **Authentication for the pilot**, enter **Passkey sign-in**, and choose **Compare graph impact**. | “I’ll test passkeys as a what-if. Nexus stores a separate scenario record and compares its Relate traversal with the current plan; the live decision stays unchanged.” |
-| 0:27–0:53 | Open **Decision ripple**. Preview the same value. Show the returned paths, evidence, confidence labels, and a multi-hop impact. | “Now I preview the change. A task points to what it depends on, so Nexus follows those relationships backward from the decision. The path reaches the mobile callback contract, the mobile pilot build, and partner QA. Each link is marked confirmed or inferred, with its supporting evidence.” |
-| 0:53–1:04 | Expand **Inspect the exact traversal direction**; briefly show the returned Cypher. | “This is the actual query returned by Relate. The sample graph is persistent, and the relationship direction is explicit.” |
-| 1:04–1:20 | Choose **Change decision with this value**, enter a concise reason, confirm, then open **Decision history**. | “After reviewing the impact, I record the change. Nexus preserves the superseded version and rationale in the graph’s decision history.” |
-| 1:20–1:42 | Open **Contradiction radar**. Show the task deadline conflict: the two active tasks share a commitment key but have different due dates. Show both evidence quotes and resolve it by selecting the team’s chosen record. | “The radar also finds conflicting deadlines for the same commitment and shows both source quotes. These are rule-based matches over entered records, not claims extracted from arbitrary documents.” |
-| 1:42–1:55 | Open the affected notification, choose **Review**, and show the acknowledgement status. | “The resolution creates a local notification for the affected teammate, and the acknowledgement is tracked.” |
-| 1:55–2:00 | Return to the graph inspector or overview. | “SamePage Nexus runs the core graph workflow locally on persistent Relate—no API key or model call.” |
+| 0:00–0:08 | Start on the Project Helios overview. | “A small team decision can quietly change work several steps away. SamePage Nexus makes those dependencies visible before the team commits.” |
+| 0:08–0:21 | Open **Alternate realities**. Select **Authentication for the pilot**, enter **Passkey sign-in**, and choose **Compare graph impact**. | “First I compare a passkey what-if. Nexus stores a separate scenario record and traverses both the baseline and the alternative; the approved decision history stays unchanged.” |
+| 0:21–0:44 | Open **Decision ripple**. Select **Mobile callback contract**, preview **Passkey sign-in**, and show the returned paths, owners, dates, confidence labels, and evidence. | “Now I preview the decision change. A task points to its prerequisite, so Nexus follows those real relationships backward from the decision. The path reaches the mobile pilot build and partner QA two hops away. Each relationship carries its stored evidence and certainty.” |
+| 0:44–0:53 | Expand **Inspect the exact traversal direction**; briefly show the returned Cypher. | “This is the Cypher traversal executed by Relate. The persistent graph stores tasks pointing to prerequisites, so the query follows incoming dependency edges.” |
+| 0:53–1:08 | Choose **Change decision with this value**, enter a concise reason, confirm, then open **Decision history**. | “After reviewing the impact, I record a new approved version. Nexus preserves the superseded value, the rationale, and the approval in the graph.” |
+| 1:08–1:30 | Switch the synthetic identity to **Mei Tan**. Open **Review** on the partner QA notice, inspect its two-hop path and quotes, then choose **Acknowledge**. | “The owner of partner QA gets a local notice. Mei can inspect the saved task, the two-hop path, and its evidence before separately acknowledging it.” |
+| 1:30–1:52 | Open **Contradiction radar**. Show the pilot API deadline conflict, both source quotes, and resolve it by keeping the Friday freeze. | “The radar finds two entered records that give the same commitment different deadlines. It shows the source quotes, labels the match as inferred, and records the human-selected resolution.” |
+| 1:52–2:00 | Return to the graph inspector or overview. | “The core workflow runs locally on a persistent Relate store, with no API key or model call.” |
 
 ## Recording checks
 
 - Keep the actual application visible while describing it; do not add mock graph paths, counts, timings, or outcomes.
-- The sample graph is synthetic. The graph-question feature is bounded and deterministic; it is not an LLM or open-ended document search.
+- The sample graph is synthetic. The graph-question feature uses bounded deterministic rules; it does not call a language model or search arbitrary documents.
 - The scenario branch is represented as graph records and compared with real Relate traversals. It is not a native Relate database snapshot.
 - Capture the current UI and current outputs. If a click takes longer than planned, trim narration rather than speed up or conceal a failure.
 - Make the final video accessible without sign-in or payment and verify the public link before entering it in Devpost.

@@ -3,7 +3,7 @@ import { createReadStream, existsSync, statSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   createDemoSession, createWorkspaceInvite, destroySession, getAccountState, loginAccount, readCookie,
   registerAccount, sessionCookie, sessionForToken, switchDemoPerson, workspacesForSession,
@@ -21,6 +21,9 @@ import { CYPHER } from "./graph/queries.mjs";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PUBLIC_DIR = path.join(ROOT, "public");
 const DEFAULT_PORT = Number(process.env.PORT ?? 4173);
+const RIPPLE_PREVIEW_TTL_MS = 5 * 60 * 1000;
+const MAX_RIPPLE_PREVIEWS = 2048;
+const ripplePreviews = new Map();
 const MIME = {
   ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
   ".json": "application/json; charset=utf-8", ".svg": "image/svg+xml", ".webmanifest": "application/manifest+json", ".png": "image/png"
@@ -92,6 +95,49 @@ function ensureSession(req) {
   return { token, session };
 }
 
+function canonicalize(value) {
+  if (Array.isArray(value)) return value.map(canonicalize);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonicalize(value[key])]));
+  }
+  return value;
+}
+
+function rippleSnapshotHash(ripple) {
+  const snapshot = {
+    decision: ripple.decision,
+    impacts: [...ripple.impacts].sort((a, b) => String(a.id).localeCompare(String(b.id))),
+    evidence: [...ripple.evidence].sort((a, b) => String(a.id).localeCompare(String(b.id)))
+  };
+  return createHash("sha256").update(JSON.stringify(canonicalize(snapshot))).digest("hex");
+}
+
+function pruneRipplePreviews(now = Date.now()) {
+  for (const [key, preview] of ripplePreviews) {
+    if (preview.expiresAt <= now) ripplePreviews.delete(key);
+  }
+  while (ripplePreviews.size > MAX_RIPPLE_PREVIEWS) {
+    ripplePreviews.delete(ripplePreviews.keys().next().value);
+  }
+}
+
+function issueRipplePreview(sessionToken, session, ripple) {
+  const now = Date.now();
+  pruneRipplePreviews(now);
+  const previewToken = randomBytes(32).toString("base64url");
+  ripplePreviews.set(previewToken, {
+    sessionToken,
+    userId: session.userId,
+    workspaceId: session.workspaceId,
+    decisionId: ripple.decision.id,
+    proposedValue: ripple.proposedValue,
+    snapshotHash: rippleSnapshotHash(ripple),
+    expiresAt: now + RIPPLE_PREVIEW_TTL_MS
+  });
+  pruneRipplePreviews(now);
+  return previewToken;
+}
+
 function serveStatic(req, res, url) {
   const pathname = decodeURIComponent(url.pathname === "/" ? "/index.html" : url.pathname);
   const file = path.resolve(PUBLIC_DIR, `.${pathname}`);
@@ -109,16 +155,18 @@ function serveStatic(req, res, url) {
 
 function createRippleNotifications(graph, ripple) {
   const notified = new Set();
+  const previous = graph.connection.query("MATCH (prior:Decision)-[:SUPERSEDED_BY]->(current:Decision {id: $decisionId}) RETURN prior", { decisionId: ripple.decision.id }).rows[0]?.prior?.properties;
   for (const impact of ripple.impacts) {
     const owners = graph.connection.query(CYPHER.owners, { workId: impact.id }).rows;
     for (const row of owners) {
       const person = row.person?.properties;
       if (!person?.userId || notified.has(`${person.userId}:${impact.id}`)) continue;
       notified.add(`${person.userId}:${impact.id}`);
-      graph.connection.query("MATCH (p:Person {id: $personId}) CREATE (n:Notification {id: $id, userId: $userId, kind: 'decision_ripple', status: 'pending', title: 'A decision may affect your work', body: $body, createdAt: $now, workId: $workId}), (p)-[:RECEIVES]->(n)", {
+      graph.connection.query("MATCH (p:Person {id: $personId}) CREATE (n:Notification {id: $id, userId: $userId, kind: 'decision_ripple', status: 'pending', title: 'A decision may affect your work', body: $body, createdAt: $now, workId: $workId, decisionId: $decisionId, previousValue: $previousValue, proposedValue: $proposedValue}), (p)-[:RECEIVES]->(n)", {
         personId: person.id, id: `notification-${randomUUID()}`, userId: person.userId,
         body: `“${impact.title}” is connected to the updated decision. Review the cited dependency path.`,
-        now: new Date().toISOString(), workId: impact.id
+        now: new Date().toISOString(), workId: impact.id, decisionId: ripple.decision.id,
+        previousValue: previous?.value ?? null, proposedValue: ripple.proposedValue
       });
     }
   }
@@ -214,10 +262,34 @@ async function handleApi(req, res, url) {
   }
   if (req.method === "POST" && url.pathname === "/api/decision/ripple") {
     const body = await readJson(req);
-    return json(res, 200, runRipple(graph, body.decisionId, body.proposedValue));
+    const ripple = runRipple(graph, body.decisionId, body.proposedValue);
+    const previewToken = issueRipplePreview(token, session, ripple);
+    return json(res, 200, { ...ripple, previewToken });
   }
   if (req.method === "POST" && url.pathname === "/api/decision/change") {
     const body = await readJson(req);
+    const previewToken = typeof body.previewToken === "string" ? body.previewToken.trim() : "";
+    if (!previewToken) return json(res, 400, { error: "Preview this decision change before confirming it." });
+    const preview = ripplePreviews.get(previewToken);
+    if (preview) ripplePreviews.delete(previewToken);
+    if (!preview || preview.expiresAt <= Date.now()) return json(res, 409, { error: "This preview expired or was already used. Preview the change again." });
+    if (preview.sessionToken !== token || preview.userId !== session.userId || preview.workspaceId !== session.workspaceId) {
+      return json(res, 403, { error: "This preview belongs to a different session or workspace." });
+    }
+    const requestedValue = String(body.value ?? "").trim();
+    if (body.decisionId !== preview.decisionId || requestedValue !== preview.proposedValue) {
+      return json(res, 409, { error: "The decision or proposed value changed after preview. Preview it again." });
+    }
+    let currentRipple;
+    try {
+      currentRipple = runRipple(graph, preview.decisionId, preview.proposedValue);
+    } catch (error) {
+      if (error?.status === 404) return json(res, 409, { error: "The decision changed after preview. Preview it again." });
+      throw error;
+    }
+    if (rippleSnapshotHash(currentRipple) !== preview.snapshotHash) {
+      return json(res, 409, { error: "The project graph changed after preview. Review a fresh impact analysis before confirming." });
+    }
     const ripple = changeDecision(graph, { ...body, actorName: session.displayName, actorUserId: session.userId, personId: session.personId });
     createRippleNotifications(graph, ripple);
     return json(res, 200, ripple);

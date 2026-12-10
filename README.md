@@ -6,6 +6,8 @@ Project decisions affect assumptions, tasks, owners, commitments, and evidence. 
 
 The graph contains user-entered project records. Contradictions are inferred from structured decision values and task commitments; the app does not extract instructions from arbitrary documents or conversations. Relationship confidence is shown as confirmed or inferred.
 
+Notifications are recipient-scoped in-app records for people using the same local installation. The service binds to loopback: there is no cross-device synchronization, email, or push delivery in this version.
+
 ## How it uses Relate
 - **Mode:** Single-file persistent Relate stores (`.rl`) for the sample and each local workspace.
 - **Why this mode:** Relate runs embedded in the application, so graph operations work locally after installation, without a graph server or runtime API key. Judges can inspect the included sample store.
@@ -15,7 +17,7 @@ A dependent task points to its prerequisite decision with `(Task)-[:DEPENDS_ON]-
 
 The graph question interface runs bounded deterministic queries for conflict scans, exact task-owner lookups, and named-decision ripple questions. It is not an LLM and abstains on unsupported or ambiguous questions. Scenario branches are graph records compared through Relate traversals; they are not native Relate snapshots.
 
-**Development disclosure:** This project carries forward SamePage’s name and product concept; it contains no source files copied from the original SamePage repository. Development assistance used OpenAI Codex and Gemini for architecture input. The application makes no AI model calls. Its direct graph dependency is `@relate/relate` 1.5.0.
+**Development and reuse disclosure:** This project carries forward SamePage’s name and product concept; it contains no source files copied from the original SamePage repository. OpenAI Codex assisted with architecture, implementation, testing, and documentation; Gemini provided architecture input. The application makes no AI model calls. Its direct graph dependency is `@relate/relate` 1.5.0.
 
 ## Setup and run
 Prerequisite: Node.js 20 or later. The first install downloads the pinned npm dependencies; after installation, core graph features run offline.

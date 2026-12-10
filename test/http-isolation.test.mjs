@@ -114,12 +114,20 @@ describe("local HTTP authentication and workspace boundaries", () => {
       assert.ok(state.json.decisions.some((decision) => decision.id === "decision-auth-v1"));
     }
 
+    const preview = await requestJson("/api/decision/ripple", {
+      method: "POST", cookie: first.cookie,
+      body: { decisionId: "decision-auth-v1", proposedValue: "Passkey sign-in" }
+    });
+    assert.equal(preview.response.status, 200);
+    assert.ok(preview.json.previewToken);
+
     const mutation = await requestJson("/api/decision/change", {
       method: "POST",
       body: {
         decisionId: "decision-auth-v1",
         value: "Passkey sign-in",
-        reason: "This isolated session is checking a different pilot choice."
+        reason: "This isolated session is checking a different pilot choice.",
+        previewToken: preview.json.previewToken
       },
       cookie: first.cookie
     });
@@ -128,6 +136,11 @@ describe("local HTTP authentication and workspace boundaries", () => {
     const secondAfter = await requestJson("/api/state", { cookie: second.cookie });
     assert.ok(firstAfter.json.decisions.some((decision) => decision.id === mutation.json.decision.id));
     assert.equal(firstAfter.json.decisions.find((decision) => decision.id === mutation.json.decision.id).properties.value, "Passkey sign-in");
+    const rippleNotice = firstAfter.json.notifications.find((notification) => notification.properties?.kind === "decision_ripple");
+    assert.ok(rippleNotice);
+    assert.equal(rippleNotice.properties.decisionId, mutation.json.decision.id);
+    assert.equal(rippleNotice.properties.previousValue, "Email magic link");
+    assert.equal(rippleNotice.properties.proposedValue, "Passkey sign-in");
     assert.ok(secondAfter.json.decisions.some((decision) => decision.id === "decision-auth-v1"));
     assert.equal(secondAfter.json.decisions.find((decision) => decision.id === "decision-auth-v1").properties.value, "Email magic link");
     assert.ok(!secondAfter.json.decisions.some((decision) => decision.id === mutation.json.decision.id), "a write in one demo session is invisible to the other");
@@ -407,6 +420,16 @@ describe("local HTTP authentication and workspace boundaries", () => {
     });
     assert.equal(ack.response.status, 200);
     assert.equal(ack.json.status, "acknowledged");
+    assert.equal(ack.json.alreadyAcknowledged, false);
+    const repeatAck = await requestJson(`/api/notifications/${encodeURIComponent(resolutionNotice.id)}/ack`, {
+      method: "POST", cookie: account.cookie
+    });
+    assert.equal(repeatAck.response.status, 200);
+    assert.equal(repeatAck.json.status, "acknowledged");
+    assert.equal(repeatAck.json.alreadyAcknowledged, true);
+    assert.equal(repeatAck.json.acknowledgementId, ack.json.acknowledgementId);
+    const ackGraph = await requestJson("/api/map", { cookie: account.cookie });
+    assert.equal(ackGraph.json.nodes.filter((node) => node.labels?.includes("Acknowledgement")).length, 1, "retries return the original graph acknowledgement rather than creating duplicates");
     const afterAck = await requestJson("/api/state", { cookie: account.cookie });
     assert.equal(afterAck.json.notifications.find((item) => item.id === resolutionNotice.id).properties.status, "acknowledged");
 
@@ -488,5 +511,110 @@ describe("local HTTP authentication and workspace boundaries", () => {
     const reopened = pairFor(reopenedScan.json.contradictions);
     assert.equal(reopened.properties.status, "open", "a cleared candidate reopens when the same conflict returns");
     assert.equal(reopened.id, original.id, "the same records and conflicting values reuse their lifecycle record");
+  });
+
+  test("requires a ripple preview token before a decision change", async () => {
+    const demo = await requestJson("/api/demo/start", { method: "POST", body: {} });
+    assert.equal(demo.response.status, 200);
+    const preview = await requestJson("/api/decision/ripple", {
+      method: "POST", cookie: demo.cookie,
+      body: { decisionId: "decision-auth-v1", proposedValue: "Passkey sign-in" }
+    });
+    assert.equal(preview.response.status, 200);
+    assert.ok(preview.json.previewToken);
+
+    const missing = await requestJson("/api/decision/change", {
+      method: "POST", cookie: demo.cookie,
+      body: { decisionId: "decision-auth-v1", value: "Passkey sign-in" }
+    });
+    assert.equal(missing.response.status, 400);
+    const state = await requestJson("/api/state", { cookie: demo.cookie });
+    assert.equal(state.json.decisions.find((decision) => decision.id === "decision-auth-v1").properties.value, "Email magic link");
+  });
+
+  test("consumes the ripple token when the proposed value was tampered with", async () => {
+    const demo = await requestJson("/api/demo/start", { method: "POST", body: {} });
+    const preview = await requestJson("/api/decision/ripple", {
+      method: "POST", cookie: demo.cookie,
+      body: { decisionId: "decision-auth-v1", proposedValue: "Passkey sign-in" }
+    });
+    assert.equal(preview.response.status, 200);
+
+    const tampered = await requestJson("/api/decision/change", {
+      method: "POST", cookie: demo.cookie,
+      body: { decisionId: "decision-auth-v1", value: "Password sign-in", previewToken: preview.json.previewToken }
+    });
+    assert.equal(tampered.response.status, 409);
+
+    const replay = await requestJson("/api/decision/change", {
+      method: "POST", cookie: demo.cookie,
+      body: { decisionId: "decision-auth-v1", value: "Passkey sign-in", previewToken: preview.json.previewToken }
+    });
+    assert.equal(replay.response.status, 409);
+  });
+
+  test("rejects a preview when relevant graph paths changed before confirmation", async () => {
+    const demo = await requestJson("/api/demo/start", { method: "POST", body: {} });
+    const preview = await requestJson("/api/decision/ripple", {
+      method: "POST", cookie: demo.cookie,
+      body: { decisionId: "decision-auth-v1", proposedValue: "Passkey sign-in" }
+    });
+    assert.equal(preview.response.status, 200);
+
+    const task = await requestJson("/api/tasks", {
+      method: "POST", cookie: demo.cookie,
+      body: {
+        title: "Recheck sign-in callback behavior", dueAt: "2026-12-19", status: "planned",
+        ownerPersonId: "person-ari", dependsOnDecisionId: "decision-auth-v1",
+        commitmentKey: "callback-sign-in-review",
+        evidenceText: "A new review note requires checking the callback against the sign-in choice."
+      }
+    });
+    assert.equal(task.response.status, 201);
+
+    const stale = await requestJson("/api/decision/change", {
+      method: "POST", cookie: demo.cookie,
+      body: { decisionId: "decision-auth-v1", value: "Passkey sign-in", previewToken: preview.json.previewToken }
+    });
+    assert.equal(stale.response.status, 409);
+    const unchanged = await requestJson("/api/state", { cookie: demo.cookie });
+    assert.equal(unchanged.json.decisions.find((decision) => decision.id === "decision-auth-v1").properties.value, "Email magic link");
+  });
+
+  test("rejects replay of a successfully used ripple preview token", async () => {
+    const demo = await requestJson("/api/demo/start", { method: "POST", body: {} });
+    const preview = await requestJson("/api/decision/ripple", {
+      method: "POST", cookie: demo.cookie,
+      body: { decisionId: "decision-auth-v1", proposedValue: "Passkey sign-in" }
+    });
+    assert.equal(preview.response.status, 200);
+    const body = { decisionId: "decision-auth-v1", value: "Passkey sign-in", previewToken: preview.json.previewToken };
+
+    const first = await requestJson("/api/decision/change", { method: "POST", cookie: demo.cookie, body });
+    assert.equal(first.response.status, 200);
+    const replay = await requestJson("/api/decision/change", { method: "POST", cookie: demo.cookie, body });
+    assert.equal(replay.response.status, 409);
+  });
+
+  test("does not allow a ripple preview token from another session or workspace", async () => {
+    const owner = await requestJson("/api/demo/start", { method: "POST", body: {} });
+    const other = await requestJson("/api/demo/start", { method: "POST", body: {} });
+    const preview = await requestJson("/api/decision/ripple", {
+      method: "POST", cookie: owner.cookie,
+      body: { decisionId: "decision-auth-v1", proposedValue: "Passkey sign-in" }
+    });
+    assert.equal(preview.response.status, 200);
+
+    const crossSession = await requestJson("/api/decision/change", {
+      method: "POST", cookie: other.cookie,
+      body: { decisionId: "decision-auth-v1", value: "Passkey sign-in", previewToken: preview.json.previewToken }
+    });
+    assert.equal(crossSession.response.status, 403);
+
+    const replay = await requestJson("/api/decision/change", {
+      method: "POST", cookie: owner.cookie,
+      body: { decisionId: "decision-auth-v1", value: "Passkey sign-in", previewToken: preview.json.previewToken }
+    });
+    assert.equal(replay.response.status, 409, "a token is consumed even when a different workspace presents it");
   });
 });

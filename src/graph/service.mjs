@@ -415,11 +415,26 @@ export function resolveContradiction(graph, { contradictionId, winningRecordId, 
 export function acknowledgeNotification(graph, { notificationId, userId, personId }) {
   const notification = queryOne(graph, "MATCH (n:Notification {id: $id}) RETURN n", { id: notificationId });
   if (!notification || props(notification.n).userId !== userId) throw Object.assign(new Error("Notification not found for this account"), { status: 404 });
+  const notice = props(notification.n);
+  const existing = queryOne(graph,
+    "MATCH (p:Person {id: $personId})-[:ACKNOWLEDGED]->(a:Acknowledgement)-[:ABOUT]->(n:Notification {id: $id}) RETURN a",
+    { personId, id: notificationId }
+  );
+  if (notice.status === "acknowledged" || existing) {
+    return {
+      id: notificationId,
+      status: "acknowledged",
+      acknowledgedAt: notice.acknowledgedAt ?? props(existing?.a).createdAt ?? null,
+      acknowledgementId: props(existing?.a).id ?? null,
+      alreadyAcknowledged: true
+    };
+  }
   const now = new Date().toISOString();
+  const acknowledgementId = `ack-${randomUUID()}`;
   transact(graph, (connection) => {
-    connection.query("MATCH (p:Person {id: $personId}), (n:Notification {id: $id}) SET n.status = 'acknowledged', n.acknowledgedAt = $now CREATE (a:Acknowledgement {id: $ackId, userId: $userId, createdAt: $now}), (p)-[:ACKNOWLEDGED]->(a), (a)-[:ABOUT]->(n)", { id: notificationId, now, userId, personId, ackId: `ack-${randomUUID()}` });
+    connection.query("MATCH (p:Person {id: $personId}), (n:Notification {id: $id}) SET n.status = 'acknowledged', n.acknowledgedAt = $now CREATE (a:Acknowledgement {id: $ackId, userId: $userId, createdAt: $now}), (p)-[:ACKNOWLEDGED]->(a), (a)-[:ABOUT]->(n)", { id: notificationId, now, userId, personId, ackId: acknowledgementId });
   });
-  return { id: notificationId, status: "acknowledged", acknowledgedAt: now };
+  return { id: notificationId, status: "acknowledged", acknowledgedAt: now, acknowledgementId, alreadyAcknowledged: false };
 }
 
 export function createScenario(graph, { decisionId, value, name, reason, actorUserId, actorName }) {
