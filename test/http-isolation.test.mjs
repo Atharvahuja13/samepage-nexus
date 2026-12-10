@@ -146,6 +146,38 @@ describe("local HTTP authentication and workspace boundaries", () => {
     assert.ok(!secondAfter.json.decisions.some((decision) => decision.id === mutation.json.decision.id), "a write in one demo session is invisible to the other");
   });
 
+  test("keeps alternate-reality branches private to their creating workspace identity", async () => {
+    const demo = await requestJson("/api/demo/start", { method: "POST", body: {} });
+    const state = await requestJson("/api/state", { cookie: demo.cookie });
+    const decision = state.json.decisions.find((row) => row.id === "decision-auth-v1");
+    assert.ok(decision);
+
+    const created = await requestJson("/api/scenarios", {
+      method: "POST",
+      cookie: demo.cookie,
+      body: {
+        decisionId: decision.id,
+        value: "Passkey sign-in",
+        name: "Private passkey branch",
+        reason: "Compare the work before changing the approved position."
+      }
+    });
+    assert.equal(created.response.status, 201);
+
+    const ownerList = await requestJson("/api/scenarios", { cookie: demo.cookie });
+    assert.equal(ownerList.response.status, 200);
+    assert.equal(ownerList.json.scenarios.length, 1);
+    assert.equal(ownerList.json.scenarios[0].ownerUserId, state.json.identity.userId);
+
+    const switched = await requestJson("/api/demo/person", {
+      method: "POST", body: { personId: "person-priya" }, cookie: demo.cookie
+    });
+    assert.equal(switched.response.status, 200);
+    const teammateList = await requestJson("/api/scenarios", { cookie: demo.cookie });
+    assert.equal(teammateList.response.status, 200);
+    assert.deepEqual(teammateList.json.scenarios, []);
+  });
+
   test("isolates registered workspaces and persists password hashes instead of plaintext", async () => {
     const a = await requestJson("/api/auth/register", {
       method: "POST", body: { name: "  Avery   One  ", password: "Private-Password-101" }

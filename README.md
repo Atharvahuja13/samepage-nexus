@@ -4,7 +4,7 @@ Change one decision. See the work it can move.
 ## Use case
 Project decisions affect assumptions, tasks, owners, commitments, and evidence. When a decision changes, SamePage Nexus uses their recorded relationships to show downstream work and supporting evidence, then helps a team compare alternatives, review structured conflicts, and track acknowledgements.
 
-The graph contains user-entered project records. Contradictions are inferred from structured decision values and task commitments; the app does not extract instructions from arbitrary documents or conversations. Each relationship is labeled confirmed, inferred, or unknown; missing certainty metadata stays unknown.
+The graph contains user-entered project records. Contradictions are inferred from structured decision values and task commitments; the app does not extract instructions from arbitrary documents or conversations. Relationship confidence is shown as confirmed or inferred.
 
 Notifications are recipient-scoped in-app records for people using the same local installation. The service binds to loopback: there is no cross-device synchronization, email, or push delivery in this version.
 
@@ -13,7 +13,7 @@ Notifications are recipient-scoped in-app records for people using the same loca
 - **Why this mode:** Relate runs embedded in the application, so graph operations work locally after installation, without a graph server or runtime API key. Judges can inspect the included sample store.
 - **What the graph models:** Projects, people, decisions, tasks, assumptions, evidence artifacts, approvals, contradiction records, scenario branches, notifications, and acknowledgements.
 
-A dependent task points to its prerequisite decision with `(Task)-[:DEPENDS_ON]->(Decision)`. Impact analysis traverses incoming dependency relationships from the changed decision to discover downstream records through up to five hops. Relate executes the traversal; the ripple map renders those returned paths and stored arrow directions, then shows linked evidence and confirmed, inferred, or unknown certainty.
+A dependent task points to its prerequisite decision with `(Task)-[:DEPENDS_ON]->(Decision)`. Impact analysis traverses incoming dependency relationships from the changed decision to discover downstream records through up to five hops. Relate executes the traversal; the app presents returned paths, evidence, and confirmed or inferred links.
 
 The graph question interface runs bounded deterministic queries for conflict scans, exact task-owner lookups, and named-decision ripple questions. It is not an LLM and abstains on unsupported or ambiguous questions. Scenario branches are graph records compared through Relate traversals; they are not native Relate snapshots.
 

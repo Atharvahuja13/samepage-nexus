@@ -36,15 +36,14 @@ function impactFromPath(path, proposedValue) {
   const relationships = items.filter((item) => item?.kind === "relationship");
   const target = nodes.at(-1);
   const decisionEdge = relationships[0]?.properties ?? {};
-  const certainty = relationships.some((edge) => edge.properties?.certainty === "inferred")
+  const relationshipCertainty = relationships.map((edge) => edge.properties?.certainty || "unknown");
+  const certainty = relationshipCertainty.includes("inferred")
     ? "inferred"
-    : relationships.length > 0 && relationships.every((edge) => edge.properties?.certainty === "confirmed")
+    : relationshipCertainty.length && relationshipCertainty.every((value) => value === "confirmed")
       ? "confirmed"
       : "unknown";
-  const confidenceValues = relationships.map((edge) => edge.properties?.confidence).filter((value) => Number.isFinite(value));
-  const confidence = confidenceValues.length === relationships.length && relationships.length > 0 ? Math.min(...confidenceValues) : null;
   const mismatch = typeof decisionEdge.expectedValue === "string" && decisionEdge.expectedValue !== proposedValue;
-  const impactState = mismatch ? "rework" : certainty !== "confirmed" ? "verify" : "review";
+  const impactState = mismatch ? "rework" : certainty === "inferred" ? "verify" : "review";
   return {
     id: target?.id,
     title: target?.title ?? target?.properties?.value ?? target?.id,
@@ -52,7 +51,7 @@ function impactFromPath(path, proposedValue) {
     properties: target?.properties ?? {},
     hops: Math.max(0, relationships.length),
     certainty,
-    confidence,
+    confidence: Math.min(...relationships.map((item) => Number(item.properties?.confidence ?? 1))),
     impactState,
     expectedValue: decisionEdge.expectedValue ?? null,
     evidenceIds: [...new Set(relationships.map((item) => item.properties?.evidenceId).filter(Boolean))],

@@ -231,7 +231,10 @@ async function handleApi(req, res, url) {
     return json(res, 200, { history: getHistory(graph, id) });
   }
   if (req.method === "GET" && url.pathname === "/api/scenarios") {
-    const rows = graph.connection.query("MATCH (s:Scenario)-[:OVERRIDES]->(branch:Decision) RETURN s, branch ORDER BY s.createdAt DESC").rows;
+    const rows = graph.connection.query(
+      "MATCH (s:Scenario {ownerUserId: $ownerUserId})-[:OVERRIDES]->(branch:Decision) RETURN s, branch ORDER BY s.createdAt DESC",
+      { ownerUserId: session.userId }
+    ).rows;
     const scenarios = rows.map(({ s, branch }) => {
       const record = s.properties; const branchDecision = branch.properties;
       const baseline = runRipple(graph, record.baseDecisionId, record.baselineValue);
