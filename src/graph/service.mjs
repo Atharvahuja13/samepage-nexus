@@ -36,14 +36,23 @@ function impactFromPath(path, proposedValue) {
   const relationships = items.filter((item) => item?.kind === "relationship");
   const target = nodes.at(-1);
   const decisionEdge = relationships[0]?.properties ?? {};
-  const relationshipCertainty = relationships.map((edge) => edge.properties?.certainty || "unknown");
-  const certainty = relationshipCertainty.includes("inferred")
-    ? "inferred"
-    : relationshipCertainty.length && relationshipCertainty.every((value) => value === "confirmed")
-      ? "confirmed"
-      : "unknown";
+  const relationshipCertainty = relationships.map((edge) =>
+    ["confirmed", "inferred"].includes(edge.properties?.certainty) ? edge.properties.certainty : "unknown"
+  );
+  const certainty = relationshipCertainty.includes("unknown")
+    ? "unknown"
+    : relationshipCertainty.includes("inferred")
+      ? "inferred"
+      : relationshipCertainty.length
+        ? "confirmed"
+        : "unknown";
+  const confidenceValues = relationships.map((edge) => edge.properties?.confidence);
+  const hasCompleteConfidence = confidenceValues.length > 0 && confidenceValues.every((value) =>
+    value !== null && value !== undefined && value !== "" &&
+    Number.isFinite(Number(value)) && Number(value) >= 0 && Number(value) <= 1
+  );
   const mismatch = typeof decisionEdge.expectedValue === "string" && decisionEdge.expectedValue !== proposedValue;
-  const impactState = mismatch ? "rework" : certainty === "inferred" ? "verify" : "review";
+  const impactState = mismatch ? "rework" : certainty !== "confirmed" ? "verify" : "review";
   return {
     id: target?.id,
     title: target?.title ?? target?.properties?.value ?? target?.id,
@@ -51,7 +60,7 @@ function impactFromPath(path, proposedValue) {
     properties: target?.properties ?? {},
     hops: Math.max(0, relationships.length),
     certainty,
-    confidence: Math.min(...relationships.map((item) => Number(item.properties?.confidence ?? 1))),
+    confidence: hasCompleteConfidence ? Math.min(...confidenceValues.map(Number)) : null,
     impactState,
     expectedValue: decisionEdge.expectedValue ?? null,
     evidenceIds: [...new Set(relationships.map((item) => item.properties?.evidenceId).filter(Boolean))],
@@ -71,7 +80,10 @@ export function runRipple(graph, decisionId, proposedValue) {
     const impact = impactFromPath(row.p, value);
     if (!impact.id) continue;
     const prior = byId.get(impact.id);
-    if (!prior || impact.hops < prior.hops || (impact.hops === prior.hops && impact.certainty === "confirmed")) byId.set(impact.id, impact);
+    const certaintyRank = { confirmed: 2, inferred: 1, unknown: 0 };
+    if (!prior || impact.hops < prior.hops || (
+      impact.hops === prior.hops && certaintyRank[impact.certainty] > certaintyRank[prior.certainty]
+    )) byId.set(impact.id, impact);
   }
   const impacts = [...byId.values()].sort((a, b) => a.hops - b.hops || a.title.localeCompare(b.title));
   const directIds = new Set(directResult.rows.map((row) => pathToJson(row.p).filter((item) => item?.kind === "node").at(-1)?.id).filter(Boolean));

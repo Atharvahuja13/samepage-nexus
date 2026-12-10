@@ -56,6 +56,28 @@ describe("graph intelligence on the Relate SDK", () => {
     assert.ok(!reverseImpact.impacts.some((impact) => impact.id === decisionId), "a prerequisite is not mislabeled as a downstream impact");
   });
 
+  test("keeps missing path certainty unknown and prefers a better-evidenced equal-length route", () => {
+    graph.connection.query(
+      "MATCH (d:Decision {id: $decisionId}) CREATE (unknown:Task {id: 'task-unknown-certainty', title: 'Unverified work'})-[:DEPENDS_ON]->(d)",
+      { decisionId }
+    );
+    graph.connection.query(
+      "MATCH (d:Decision {id: $decisionId}) CREATE (left:Assumption {id: 'assumption-inferred-route', title: 'Recorded assumption'}), (right:Assumption {id: 'assumption-unknown-route', title: 'Unverified assumption'}), (shared:Task {id: 'task-shared-certainty-route', title: 'Shared work'}), (left)-[:ASSUMES {certainty: 'inferred', confidence: 0.72}]->(d), (right)-[:ASSUMES]->(d), (shared)-[:DEPENDS_ON {certainty: 'inferred'}]->(left), (shared)-[:DEPENDS_ON]->(right)",
+      { decisionId }
+    );
+
+    const ripple = runRipple(graph, decisionId, "Passkey sign-in");
+    const unknown = ripple.impacts.find((impact) => impact.id === "task-unknown-certainty");
+    const shared = ripple.impacts.find((impact) => impact.id === "task-shared-certainty-route");
+
+    assert.equal(unknown.certainty, "unknown");
+    assert.equal(unknown.confidence, null, "missing confidence metadata is not silently treated as 1.0");
+    assert.equal(unknown.impactState, "verify");
+    assert.equal(shared.certainty, "inferred");
+    assert.ok(shared.path.some((item) => item.id === "assumption-inferred-route"));
+    assert.ok(!shared.path.some((item) => item.id === "assumption-unknown-route"));
+  });
+
   test("records a changed decision as a version and preserves its downstream relationships", () => {
     const original = runRipple(graph, decisionId, "Email magic link");
     const changed = changeDecision(graph, {

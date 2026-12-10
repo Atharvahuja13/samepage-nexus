@@ -225,6 +225,23 @@
 .task-table th { color: #8e99aa; font-size: 9px; }
 .task-table td { color: #4d5b72; font-size: 11px; }
 .graph-canvas { border-radius: 14px; background: #fbfcff; }
+.nexus-graph-svg { overflow: visible; }
+.nexus-map-edge { fill: none; stroke: #b6bfce; stroke-width: 1.2; opacity: .82; transition: stroke .16s, opacity .16s; }
+.nexus-map-edge.confirmed { stroke: #6c9b84; }
+.nexus-map-edge.inferred { stroke: #a77bbb; stroke-dasharray: 4 4; }
+.nexus-map-edge.unknown { stroke: #a6acb7; stroke-dasharray: 2 5; }
+#nexus-map-arrow-confirmed path { fill: #6c9b84; }
+#nexus-map-arrow-inferred path { fill: #a77bbb; }
+#nexus-map-arrow-unknown path { fill: #a6acb7; }
+.nexus-map-node { cursor: pointer; outline: none; }
+.nexus-map-node rect { fill: #fff; stroke: #dfe4ec; stroke-width: 1.2; filter: drop-shadow(0 4px 8px rgba(42, 55, 82, .08)); transition: stroke .16s, filter .16s, fill .16s; }
+.nexus-map-node:hover rect, .nexus-map-node:focus rect, .nexus-map-node.selected rect { stroke: #687bd2; stroke-width: 2; filter: drop-shadow(0 7px 12px rgba(73, 91, 188, .16)); }
+.nexus-node-type { fill: #8a94a6; font: 700 7px ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .55px; }
+.nexus-node-title { fill: #34415a; font: 600 9px system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
+.certainty-chip.unknown { background: #eef1f5; color: #6e7787; }
+.legend-swatch.confirmed { background: #6c9b84; }
+.legend-swatch.inferred { background: #a77bbb; }
+.legend-swatch.unknown { background: #a6acb7; }
 
 @keyframes ripple-appear {
   from { opacity: 0; transform: translateY(7px) scale(.995); }
