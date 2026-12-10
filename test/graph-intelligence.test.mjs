@@ -231,4 +231,19 @@ describe("graph intelligence on the Relate SDK", () => {
     assert.equal(new Set(rippleCases.map((item) => item.id)).size, rippleCases.length);
     assert.equal(new Set(contradictionCases.map((item) => item.id)).size, contradictionCases.length);
   });
+
+  test("does not label missing relationship evidence as confirmed", () => {
+    const unmarkedDecisionId = "decision-unmarked-certainty";
+    graph.connection.query(
+      "CREATE (d:Decision {id: $decisionId, title: 'Unmarked decision', value: 'Current', current: true}), (t:Task {id: $taskId, title: 'Unmarked dependent task', status: 'planned'}), (t)-[:DEPENDS_ON]->(d)",
+      { decisionId: unmarkedDecisionId, taskId: "task-unmarked-certainty" }
+    );
+    const ripple = runRipple(graph, unmarkedDecisionId, "Proposed");
+    const impact = ripple.impacts.find((item) => item.id === "task-unmarked-certainty");
+    assert.ok(impact);
+    assert.equal(impact.certainty, "unknown");
+    assert.equal(impact.confidence, null);
+    assert.equal(impact.impactState, "verify");
+  });
+
 });
