@@ -195,6 +195,7 @@ function header(eyebrow, title, description, actions) {
 function renderPage() {
   const page = $("#page-content");
   if (!app.state) return;
+  $("#app-shell").classList.toggle("ripple-experience", app.view === "ripple");
   const names = { overview: "Overview", ripple: "Decision ripple", map: "Understanding map", decisions: "Decision history", radar: "Contradiction radar", simulator: "Alternate realities" };
   $("#breadcrumb-page").textContent = names[app.view] || "Overview";
   $("#nav-conflict-count").textContent = String((app.state.contradictions || []).filter((item) => props(item).status === "open").length);
@@ -548,28 +549,199 @@ async function reviewNotification(notificationId) {
   }
 }
 
+function rippleGraphModel(result) {
+  const impacts = result.impacts || [];
+  const decision = result.decision || {};
+  const rootId = String(decision.id || decision.properties && decision.properties.id || "");
+  const nodes = new Map();
+  const edges = new Map();
+  const includedImpacts = impacts.slice(0, 24);
+  const skippedIds = new Set();
+  function addNode(node, depth, isImpact) {
+    if (!node || node.id == null) return;
+    const id = String(node.id);
+    const prior = nodes.get(id);
+    const incomingDepth = Number.isFinite(depth) ? depth : 0;
+    const sourceProps = node.properties || {};
+    const title = node.title || sourceProps.title || sourceProps.name || sourceProps.value || id;
+    nodes.set(id, {
+      id,
+      labels: Array.isArray(node.labels) ? node.labels : ["Record"],
+      title: String(title),
+      properties: sourceProps,
+      depth: prior ? Math.min(prior.depth, incomingDepth) : incomingDepth,
+      isRoot: id === rootId,
+      isImpact: Boolean(isImpact || prior && prior.isImpact)
+    });
+  }
+  addNode({
+    id: rootId,
+    labels: decision.labels || ["Decision"],
+    title: decision.title || decision.properties && decision.properties.title || "Decision",
+    properties: decision.properties || {}
+  }, 0, false);
+
+  includedImpacts.forEach((impact) => {
+    const rawPath = Array.isArray(impact.path) ? impact.path.slice() : [];
+    const pathNodes = rawPath.filter((item) => item && item.kind === "node");
+    const rootIndex = pathNodes.findIndex((item) => String(item.id) === rootId);
+    if (rootIndex < 0 || pathNodes.length < 2) {
+      skippedIds.add(String(impact.id || impact.title || "unknown"));
+      return;
+    }
+    const orientedPath = rootIndex === pathNodes.length - 1 ? rawPath.slice().reverse() : rawPath;
+    const orderedNodes = orientedPath.filter((item) => item && item.kind === "node");
+    const orderedEdges = orientedPath.filter((item) => item && item.kind === "relationship");
+    if (String(orderedNodes[0] && orderedNodes[0].id) !== rootId) {
+      skippedIds.add(String(impact.id || impact.title || "unknown"));
+      return;
+    }
+    orderedNodes.forEach((node, index) => addNode(node, index, String(node.id) === String(impact.id)));
+    for (let index = 0; index < orderedNodes.length - 1; index += 1) {
+      const from = orderedNodes[index];
+      const to = orderedNodes[index + 1];
+      const relationship = orderedEdges[index];
+      if (!relationship || relationship.sourceId == null || relationship.targetId == null) {
+        skippedIds.add(String(impact.id || impact.title || "unknown"));
+        continue;
+      }
+      const sourceId = String(relationship.sourceId);
+      const targetId = String(relationship.targetId);
+      if (![String(from.id), String(to.id)].includes(sourceId) || ![String(from.id), String(to.id)].includes(targetId)) {
+        skippedIds.add(String(impact.id || impact.title || "unknown"));
+        continue;
+      }
+      const key = sourceId + "|" + String(relationship.type || "RELATED_TO") + "|" + targetId;
+      if (!edges.has(key)) edges.set(key, {
+        sourceId,
+        targetId,
+        type: String(relationship.type || "RELATED_TO"),
+        certainty: String(relationship.properties && relationship.properties.certainty || "unknown").toLowerCase(),
+        properties: relationship.properties || {}
+      });
+    }
+    const terminal = orderedNodes[orderedNodes.length - 1];
+    if (String(terminal.id) !== String(impact.id)) skippedIds.add(String(impact.id || impact.title || "unknown"));
+  });
+
+  const levels = new Map();
+  [...nodes.values()].forEach((node) => {
+    const depth = Math.max(0, Number(node.depth) || 0);
+    if (!levels.has(depth)) levels.set(depth, []);
+    levels.get(depth).push(node);
+  });
+  levels.forEach((items) => items.sort((a, b) => {
+    if (a.isRoot) return -1;
+    if (b.isRoot) return 1;
+    return a.title.localeCompare(b.title);
+  }));
+  const maxDepth = Math.max(0, ...levels.keys());
+  const maxRows = Math.max(1, ...[...levels.values()].map((items) => items.length));
+  const nodeWidth = 184;
+  const nodeHeight = 104;
+  const columnGap = 230;
+  const rowGap = 126;
+  const positions = new Map();
+  levels.forEach((items, depth) => items.forEach((node, index) => {
+    positions.set(node.id, { x: 28 + depth * columnGap, y: 30 + index * rowGap });
+  }));
+  const certaintyCounts = { confirmed: 0, inferred: 0, unknown: 0 };
+  [...edges.values()].forEach((edge) => {
+    certaintyCounts[edge.certainty] = (certaintyCounts[edge.certainty] || 0) + 1;
+  });
+  return {
+    nodes: [...nodes.values()],
+    edges: [...edges.values()],
+    positions,
+    levels,
+    rootId,
+    maxDepth,
+    maxRows,
+    nodeWidth,
+    nodeHeight,
+    width: Math.max(680, 56 + maxDepth * columnGap + nodeWidth),
+    height: Math.max(230, 60 + maxRows * rowGap),
+    certaintyCounts,
+    omittedCount: Math.max(0, impacts.length - includedImpacts.length),
+    skippedCount: skippedIds.size
+  };
+}
+
+function renderRippleGraph(result) {
+  const model = rippleGraphModel(result);
+  if (!model.edges.length) {
+    return '<div class="ripple-graph-empty"><strong>No complete path was returned.</strong><span>The impact list below still shows Relate’s returned records. This graph does not invent missing links.</span></div>';
+  }
+  const marker = '<defs><marker id="ripple-arrow-confirmed" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 0 L 10 5 L 0 10 z"/></marker><marker id="ripple-arrow-inferred" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 0 L 10 5 L 0 10 z"/></marker><marker id="ripple-arrow-unknown" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 0 L 10 5 L 0 10 z"/></marker></defs>';
+  const edges = model.edges.map((edge) => {
+    const source = model.positions.get(edge.sourceId);
+    const target = model.positions.get(edge.targetId);
+    if (!source || !target) return "";
+    const sx = source.x + model.nodeWidth / 2;
+    const sy = source.y + model.nodeHeight / 2;
+    const tx = target.x + model.nodeWidth / 2;
+    const ty = target.y + model.nodeHeight / 2;
+    const control = (sx + tx) / 2;
+    const certainty = ["confirmed", "inferred"].includes(edge.certainty) ? edge.certainty : "unknown";
+    const labelX = control;
+    const labelY = (sy + ty) / 2 - 8;
+    return '<path class="ripple-graph-edge ' + certainty + '" d="M ' + sx + ' ' + sy + ' C ' + control + ' ' + sy + ', ' + control + ' ' + ty + ', ' + tx + ' ' + ty + '" marker-end="url(#ripple-arrow-' + certainty + ')"/><text class="ripple-graph-edge-label ' + certainty + '" x="' + labelX + '" y="' + labelY + '" text-anchor="middle">' + escapeHTML(edge.type) + '</text>';
+  }).join("");
+  const nodes = model.nodes.map((node) => {
+    const position = model.positions.get(node.id);
+    if (!position) return "";
+    const label = (node.labels || ["Record"])[0] || "Record";
+    const fullTitle = node.title || "Untitled";
+    const shortTitle = Array.from(fullTitle).length > 25 ? Array.from(fullTitle).slice(0, 24).join("") + "…" : fullTitle;
+    const compactValue = (value) => { const text = String(value || ""); return Array.from(text).length > 22 ? Array.from(text).slice(0, 21).join("") + "…" : text; };
+    const impact = (result.impacts || []).find((item) => String(item.id) === node.id);
+    const meta = node.isRoot
+      ? "Decision being changed"
+      : impact
+        ? String(impact.hops || node.depth) + " hop" + (Number(impact.hops || node.depth) === 1 ? "" : "s") + " · affected"
+        : String(node.depth) + " hop" + (Number(node.depth) === 1 ? "" : "s") + " · path record";
+    const rootValues = node.isRoot
+      ? '<text class="ripple-graph-node-value" x="13" y="75">Now  ' + escapeHTML(compactValue(props(result.decision).value || "Not recorded")) + '</text><text class="ripple-graph-node-value proposed" x="13" y="91">Test  ' + escapeHTML(compactValue(result.proposedValue || "")) + '</text>'
+      : '<text class="ripple-graph-node-meta" x="13" y="79">' + escapeHTML(meta) + '</text>';
+    const action = impact
+      ? ' role="button" tabindex="0" data-action="inspect-ripple-impact" data-id="' + escapeHTML(node.id) + '" aria-label="Open evidence and path for ' + escapeHTML(fullTitle) + '"'
+      : ' role="img" aria-label="' + escapeHTML(label + ": " + fullTitle) + '"';
+    return '<g class="ripple-graph-node' + (node.isRoot ? ' is-root' : '') + (node.isImpact ? ' is-impact' : '') + '"' + action + ' transform="translate(' + position.x + ' ' + position.y + ')"><title>' + escapeHTML(label + ": " + fullTitle) + '</title><rect width="' + model.nodeWidth + '" height="' + model.nodeHeight + '" rx="15"/><text class="ripple-graph-node-kind" x="13" y="20">' + escapeHTML(label.toUpperCase()) + '</text><text class="ripple-graph-node-title" x="13" y="48">' + escapeHTML(shortTitle) + '</text>' + rootValues + '</g>';
+  }).join("");
+  const legend = Object.entries(model.certaintyCounts).filter((entry) => entry[1] > 0).map((entry) => '<span class="ripple-graph-legend-item ' + escapeHTML(entry[0]) + '"><i></i>' + escapeHTML(titleCase(entry[0])) + ' ' + escapeHTML(String(entry[1])) + '</span>').join("");
+  const notes = [
+    "Arrows follow the stored relationship direction. A task that DEPENDS_ON a decision points back toward that decision.",
+    model.omittedCount ? String(model.omittedCount) + " additional impact records are listed below; the map is capped at 24 paths for readability." : "",
+    model.skippedCount ? String(model.skippedCount) + " returned path" + (model.skippedCount === 1 ? " could" : "s could") + " not be drawn because a complete stored relationship path was unavailable." : ""
+  ].filter(Boolean).join(" ");
+  return '<div class="ripple-graph-stage"><div class="ripple-graph-toolbar"><div><strong>Decision dependency map</strong><span>' + escapeHTML(String(model.nodes.length)) + ' records · ' + escapeHTML(String(model.edges.length)) + ' stored links</span></div><div class="ripple-graph-legend">' + legend + '</div></div><div class="ripple-graph-scroll"><svg class="ripple-graph-svg" viewBox="0 0 ' + model.width + ' ' + model.height + '" width="' + model.width + '" height="' + model.height + '" role="group" aria-label="Relate impact paths from the changed decision to downstream records">' + marker + '<g class="ripple-graph-links">' + edges + '</g><g class="ripple-graph-nodes">' + nodes + '</g></svg></div><p class="ripple-graph-note">' + escapeHTML(notes) + '</p></div>';
+}
+
 function renderRippleResult(result) {
   const impacts = result.impacts || [];
   const evidenceById = new Map((result.evidence || []).map((item) => [item.id, props(item)]));
   const decision = props(result.decision);
-  const decisionValue = decision.value || "Current value not recorded";
   const branches = impacts.map((impact) => {
     const task = (impact.labels || []).includes("Task") ? impact.properties || {} : null;
     const label = (impact.labels || ["Record"])[0];
-    const certainty = impact.certainty || "unknown";
+    const certainty = ["confirmed", "inferred"].includes(impact.certainty) ? impact.certainty : "unknown";
     const taskDetails = task
       ? '<div class="ripple-task-meta"><span><small>OWNER</small><strong>' + escapeHTML(task.owner || "Owner not recorded") + '</strong></span><span><small>DUE</small><strong>' + escapeHTML(dateLabel(task.dueAt)) + '</strong></span><span><small>STATUS</small><strong>' + escapeHTML(titleCase(task.status || "not recorded")) + '</strong></span></div>'
       : '';
     const expected = impact.expectedValue != null
       ? '<div class="ripple-expected-value"><small>EXPECTED VALUE</small><strong>' + escapeHTML(String(impact.expectedValue)) + '</strong></div>'
       : '';
-    return '<article class="ripple-impact-card"><div class="ripple-impact-kickers"><span class="ripple-hop-badge">' + escapeHTML(String(impact.hops)) + ' hop' + (impact.hops === 1 ? '' : 's') + ' away</span><span class="certainty-chip ' + escapeHTML(certainty) + '">' + escapeHTML(titleCase(certainty)) + (certainty === 'inferred' && Number.isFinite(impact.confidence) ? ' · ' + Math.round(impact.confidence * 100) + '%' : '') + '</span><span class="ripple-record-type">' + escapeHTML(label) + '</span></div><h3>' + escapeHTML(impact.title || 'Affected record') + '</h3>' + taskDetails + expected + '<details class="ripple-path-details"><summary>Inspect the stored path</summary>' + renderPath(impact.path) + '</details></article>';
+    const sourceQuotes = (impact.evidenceIds || []).map((id) => evidenceById.get(id)).filter(Boolean);
+    const source = sourceQuotes.length
+      ? '<p class="ripple-impact-evidence">' + escapeHTML(sourceQuotes[0].title || "Linked source evidence") + ' · ' + escapeHTML(sourceQuotes[0].quote || sourceQuotes[0].excerpt || "No source quote is stored.") + '</p>'
+      : '<p class="ripple-impact-evidence missing">No source quote is linked to this path.</p>';
+    return '<article class="ripple-impact-card" data-impact-card="' + escapeHTML(String(impact.id)) + '"><div class="ripple-impact-kickers"><span class="ripple-hop-badge">' + escapeHTML(String(impact.hops)) + ' hop' + (impact.hops === 1 ? '' : 's') + ' away</span><span class="certainty-chip ' + certainty + '">' + escapeHTML(titleCase(certainty)) + '</span><span class="ripple-record-type">' + escapeHTML(label) + '</span></div><h3>' + escapeHTML(impact.title || 'Affected record') + '</h3>' + taskDetails + expected + source + '<details class="ripple-path-details"><summary>Show stored path</summary>' + renderPath(impact.path) + '</details></article>';
   }).join('');
 
   const evidenceRows = impacts.flatMap((impact) => (impact.evidenceIds || []).map((id) => {
     const source = evidenceById.get(id);
     if (!source) return '';
-    return '<article class="ripple-evidence-card"><div class="ripple-evidence-meta"><span class="certainty-chip ' + escapeHTML(impact.certainty || 'unknown') + '">' + escapeHTML(titleCase(impact.certainty || 'unknown')) + '</span><small>Supports ' + escapeHTML(impact.title || 'an affected record') + '</small></div><h3>' + escapeHTML(source.title || 'Source evidence') + '</h3><blockquote>' + escapeHTML(source.quote || 'This evidence record has no saved quote.') + '</blockquote></article>';
+    return '<article class="ripple-evidence-card"><div class="ripple-evidence-meta"><span class="certainty-chip ' + escapeHTML(["confirmed", "inferred"].includes(impact.certainty) ? impact.certainty : "unknown") + '">' + escapeHTML(titleCase(impact.certainty || 'unknown')) + '</span><small>Supports ' + escapeHTML(impact.title || 'an affected record') + '</small></div><h3>' + escapeHTML(source.title || 'Source evidence') + '</h3><blockquote>' + escapeHTML(source.quote || source.excerpt || 'This evidence record has no saved quote.') + '</blockquote></article>';
   })).filter(Boolean).join('');
 
   const confirmation = impacts.length
@@ -578,7 +750,7 @@ function renderRippleResult(result) {
       : '<div class="ripple-confirm-actions preview-invalidated"><span>This preview cannot be confirmed. Run a fresh preview to continue.</span></div>')
     : '<div class="ripple-no-impact" role="status"><strong>No downstream records matched this decision.</strong><span>The preview did not change the saved decision.</span></div>';
 
-  return '<div class="ripple-workspace"><section class="ripple-map-panel"><div class="ripple-panel-heading"><div><span class="ripple-panel-eyebrow">DOWNSTREAM WORK</span><h2>What this change reaches</h2><p>' + escapeHTML(String(result.totalCount || 0)) + ' connected record' + (Number(result.totalCount || 0) === 1 ? '' : 's') + ' returned by Relate</p></div><span class="ripple-live-label"><i></i> Real graph traversal</span></div><div class="ripple-map-body"><article class="ripple-root-node"><span class="ripple-node-kind">DECISION</span><h3>' + escapeHTML(decision.title || 'Decision') + '</h3><div class="ripple-value-pair"><span>' + escapeHTML(String(decisionValue)) + '</span><b aria-hidden="true">→</b><strong>' + escapeHTML(String(result.proposedValue || '')) + '</strong></div></article><div class="ripple-branches">' + (branches || '<div class="ripple-no-impact"><strong>No downstream records are connected to this decision.</strong><span>The decision remains unchanged until a change is confirmed.</span></div>') + '</div></div><details class="ripple-query-details"><summary>Inspect the exact Relate traversal</summary><p>Tasks point to their prerequisites, so the impact query follows incoming dependency edges from the changed decision. The path details above preserve the stored relationship direction.</p><code>' + escapeHTML(result.query || '') + '</code></details></section><aside class="ripple-evidence-panel"><div class="ripple-panel-heading"><div><span class="ripple-panel-eyebrow">SUPPORTING RECORDS</span><h2>Why this is affected</h2><p>Evidence and relationship certainty from your graph</p></div></div><div class="ripple-evidence-list">' + (evidenceRows || '<div class="ripple-evidence-empty"><span class="evidence-panel-icon">⌕</span><strong>No linked evidence quotes</strong><p>No source quote was stored for these paths. Treat the impact as unsupported until the graph includes evidence.</p></div>') + '</div></aside></div>' + confirmation;
+  return '<div class="ripple-workspace"><section class="ripple-map-panel"><div class="ripple-panel-heading"><div><span class="ripple-panel-eyebrow">LIVE RELATE TRAVERSAL</span><h2>Follow the decision through the work</h2><p>' + escapeHTML(String(result.totalCount || 0)) + ' downstream record' + (Number(result.totalCount || 0) === 1 ? '' : 's') + ' returned · ' + escapeHTML(String(result.hiddenCount || 0)) + ' beyond the first link</p></div><span class="ripple-live-label"><i></i> Persistent graph</span></div><div class="ripple-map-body">' + renderRippleGraph(result) + '<div class="ripple-impact-section"><div class="ripple-impact-section-heading"><div><strong>Affected work</strong><span>Sorted by graph distance · select a node to inspect its evidence</span></div><span>' + escapeHTML(String(impacts.length)) + ' records</span></div><div class="ripple-impact-grid">' + (branches || '<div class="ripple-no-impact"><strong>No downstream records are connected to this decision.</strong><span>The decision remains unchanged until a change is confirmed.</span></div>') + '</div></div></div><details class="ripple-query-details"><summary>Inspect the exact Relate traversal</summary><p>Tasks point to their prerequisites, so the impact query follows incoming dependency edges from the changed decision. The SVG arrows above keep the stored relationship direction visible.</p><code>' + escapeHTML(result.query || '') + '</code></details></section><aside class="ripple-evidence-panel"><div class="ripple-panel-heading"><div><span class="ripple-panel-eyebrow">SUPPORTING RECORDS</span><h2>Why this is affected</h2><p>Source quotes and link certainty from your graph</p></div></div><div class="ripple-evidence-list">' + (evidenceRows || '<div class="ripple-evidence-empty"><span class="evidence-panel-icon">⌕</span><strong>No linked evidence quotes</strong><p>No source quote was stored for these paths. Treat the impact as unsupported until the graph includes evidence.</p></div>') + '</div></aside></div>' + confirmation;
 }
 
 async function loadMap() {
@@ -866,6 +1038,10 @@ async function handleClick(event) {
       $("#app-shell").classList.remove("inspector-expanded");
     } else if (action === "preview-ripple") await submitRipple();
     else if (action === "confirm-change") confirmDecisionChange();
+    else if (action === "inspect-ripple-impact") {
+      const card = $(".ripple-impact-card").find((item) => item.dataset.impactCard === target.dataset.id);
+      if (card) { const details = $("details", card); if (details) details.open = true; card.scrollIntoView({ behavior: "smooth", block: "center" }); }
+    }
     else if (action === "close-modal") closeModal();
     else if (action === "scan-radar") { await scanRadar(); renderPage(); toast("Contradiction scan complete."); }
     else if (action === "resolve-conflict") resolveConflict(target.dataset.id);
@@ -1154,6 +1330,10 @@ $("#user-menu").addEventListener("click", openAccountMenu);
 $("#top-avatar").addEventListener("click", openAccountMenu);
 
 document.addEventListener("keydown", (event) => {
+  if ((event.key === "Enter" || event.key === " ") && event.target.closest && event.target.closest('[data-action="inspect-ripple-impact"]')) {
+    event.preventDefault();
+    event.target.closest('[data-action="inspect-ripple-impact"]').click();
+  }
   if (event.key === "Escape") {
     closeModal();
     $("#sidebar").classList.remove("open");
