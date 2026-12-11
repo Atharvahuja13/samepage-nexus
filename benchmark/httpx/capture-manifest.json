@@ -1,0 +1,16 @@
+{
+  "change": "HTTPX 0.27.2 → 0.28.0 from observed constructor calls",
+  "symbols": ["httpx:Client.__init__", "httpx:AsyncClient.__init__"],
+  "workflows": [
+    {"id":"starlette-testclient","title":"Starlette · TestClient GET"},
+    {"id":"fastapi-testclient","title":"FastAPI · TestClient GET"},
+    {"id":"fastapi-asgi","title":"FastAPI · in-process ASGI transport GET"},
+    {"id":"sdk-sync-default","title":"OpenAI SDK · default sync client"},
+    {"id":"sdk-async-default","title":"OpenAI SDK · default async client"},
+    {"id":"sdk-sync-injected","title":"OpenAI SDK · supplied sync transport"},
+    {"id":"sdk-async-injected","title":"OpenAI SDK · supplied async transport"},
+    {"id":"httpx-mock","title":"HTTPX · in-process mock transport GET"},
+    {"id":"httpx-proxies","title":"HTTPX · legacy proxy constructor"},
+    {"id":"httpx-wsgi-app","title":"HTTPX · legacy WSGI shortcut GET"}
+  ]
+}

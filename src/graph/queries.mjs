@@ -51,7 +51,8 @@ RETURN artifact
   notifications: `
 MATCH (n:Notification {userId: $userId})
 OPTIONAL MATCH (n)-[:ABOUT]->(c:Contradiction)
-RETURN n, c ORDER BY n.createdAt DESC
+OPTIONAL MATCH (n)-[:ABOUT]->(d:Decision)
+RETURN n, c, d ORDER BY n.createdAt DESC
 `,
   scenarioList: `MATCH (s:Scenario) RETURN s ORDER BY s.createdAt DESC`,
   exportNodes: `MATCH (n) RETURN labels(n) AS labels, properties(n) AS properties`,

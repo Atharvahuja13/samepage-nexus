@@ -178,6 +178,98 @@ describe("local HTTP authentication and workspace boundaries", () => {
     assert.deepEqual(teammateList.json.scenarios, []);
   });
 
+  test("preserves decision evidence and requires each owner to acknowledge the exact active version", async () => {
+    const demo = await requestJson("/api/demo/start", { method: "POST", body: {} });
+    assert.equal(demo.response.status, 200);
+    const request = (route, options) => requestJson(route, { cookie: demo.cookie, ...options });
+    const switchTo = async (personId) => {
+      const switched = await request("/api/demo/person", { method: "POST", body: { personId } });
+      assert.equal(switched.response.status, 200);
+    };
+    const change = async (decisionId, value) => {
+      const preview = await request("/api/decision/ripple", { method: "POST", body: { decisionId, proposedValue: value } });
+      assert.equal(preview.response.status, 200);
+      return request("/api/decision/change", {
+        method: "POST",
+        body: { decisionId, value, previewToken: preview.json.previewToken, reason: "The pilot acceptance rule changed." }
+      });
+    };
+    const lookup = async (decisionId, workId) => {
+      const state = await request("/api/state");
+      return state.json.notifications.find((item) => item.properties.decisionId === decisionId && item.properties.workId === workId);
+    };
+    const review = (id) => request(`/api/notifications/${id}/review`);
+    const acknowledge = (id, decisionId, decisionVersion) => request(`/api/notifications/${id}/ack`, {
+      method: "POST", body: { decisionId, decisionVersion }
+    });
+
+    const second = await change("decision-callback-contract", "Passkey callback");
+    assert.equal(second.response.status, 200);
+    const secondId = second.json.decision.id;
+    await switchTo("person-mei");
+    const meiV2 = await lookup(secondId, "task-qa-freeze");
+    assert.ok(meiV2, "a two-hop task owner receives a notice on the new revision");
+    assert.equal(meiV2.properties.decisionVersion, 2);
+    assert.equal(meiV2.reviewState, "current");
+    const savedV2 = await review(meiV2.id);
+    assert.equal(savedV2.response.status, 200);
+    assert.equal(savedV2.json.canAcknowledge, true);
+    assert.equal(savedV2.json.proof.decision.previousValue, "Magic-link return token");
+    assert.equal(savedV2.json.proof.decision.value, "Passkey callback");
+    assert.deepEqual(savedV2.json.proof.path.filter((item) => item.kind === "node").map(({ id }) => id),
+      [secondId, "task-mobile-build", "task-qa-freeze"]);
+    assert.ok(savedV2.json.proof.sources.some((item) => item.evidenceId === "artifact-scope-a" && item.quote.includes("Friday at 16:00")));
+    assert.equal((await acknowledge(meiV2.id)).response.status, 409, "an unbound request cannot finish the review");
+    assert.equal((await acknowledge(meiV2.id, secondId, 3)).response.status, 409, "a different version cannot finish the review");
+
+    await switchTo("person-priya");
+    assert.equal((await review(meiV2.id)).response.status, 404, "only the recipient can read a notice through its review endpoint");
+    assert.equal((await acknowledge(meiV2.id, secondId, 2)).response.status, 404, "a teammate cannot acknowledge on behalf of the owner");
+    const priyaV2 = await lookup(secondId, "task-mobile-build");
+    assert.ok(priyaV2);
+    const priyaReceipt = await acknowledge(priyaV2.id, secondId, 2);
+    assert.equal(priyaReceipt.response.status, 200);
+
+    await switchTo("person-ari");
+    const updated = await request("/api/tasks/task-qa-freeze", {
+      method: "PATCH", body: { title: "Run the renamed partner QA task" }
+    });
+    assert.equal(updated.response.status, 200);
+    const third = await change(secondId, "Device-bound session callback");
+    assert.equal(third.response.status, 200);
+    const thirdId = third.json.decision.id;
+    assert.equal((await change(secondId, "Stale-tab conflicting callback")).response.status, 409,
+      "a preview of a superseded version cannot fork current history");
+
+    await switchTo("person-mei");
+    const oldReview = await review(meiV2.id);
+    assert.equal(oldReview.json.notification.reviewState, "superseded");
+    assert.equal(oldReview.json.canAcknowledge, false);
+    assert.deepEqual(oldReview.json.proof, savedV2.json.proof, "later task edits and decision versions do not rewrite the historical proof");
+    assert.equal((await acknowledge(meiV2.id, secondId, 2)).response.status, 409, "even exact input cannot acknowledge a superseded review");
+    const meiV3 = await lookup(thirdId, "task-qa-freeze");
+    assert.equal(meiV3.properties.status, "pending", "an old notice cannot satisfy the new owner review");
+    const proofV3 = await review(meiV3.id);
+    assert.equal(proofV3.json.proof.task.title, "Run the renamed partner QA task");
+    assert.equal(proofV3.json.proof.decision.version, 3);
+
+    const receipt = await acknowledge(meiV3.id, thirdId, 3);
+    assert.equal(receipt.response.status, 200);
+    assert.equal(receipt.json.decisionId, thirdId);
+    assert.equal(receipt.json.decisionVersion, 3);
+    const retry = await acknowledge(meiV3.id, thirdId, 3);
+    assert.equal(retry.json.acknowledgementId, receipt.json.acknowledgementId, "retries reuse the same revision-bound receipt");
+    const graph = await request("/api/map");
+    assert.ok(graph.json.edges.some((edge) => edge.source === receipt.json.acknowledgementId && edge.type === "ABOUT" && edge.target === thirdId));
+    assert.ok(graph.json.edges.some((edge) => edge.source === receipt.json.acknowledgementId && edge.type === "ABOUT" && edge.target === meiV3.id));
+
+    await switchTo("person-priya");
+    const historical = await review(priyaV2.id);
+    assert.equal(historical.json.acknowledgement.id, priyaReceipt.json.acknowledgementId);
+    assert.equal(historical.json.acknowledgement.properties.decisionVersion, 2);
+    assert.equal((await lookup(thirdId, "task-mobile-build")).properties.status, "pending");
+  });
+
   test("isolates registered workspaces and persists password hashes instead of plaintext", async () => {
     const a = await requestJson("/api/auth/register", {
       method: "POST", body: { name: "  Avery   One  ", password: "Private-Password-101" }
@@ -245,6 +337,76 @@ describe("local HTTP authentication and workspace boundaries", () => {
     });
     assert.equal(reuse.response.status, 400);
     assert.match(reuse.json.error, /invalid, expired, or already used/i);
+  });
+
+  test("two invited accounts advance one review without crediting a superseded version", async () => {
+    const register = (name, inviteCode) => requestJson("/api/auth/register", {
+      method: "POST", body: { name, password: "Local-Team-Test-3031", inviteCode }
+    });
+    const alice = await register("Avery Team Lead");
+    assert.equal(alice.response.status, 201);
+    const post = (account, route, body) => requestJson(route, { method: "POST", cookie: account.cookie, body });
+    const get = (account, route) => requestJson(route, { cookie: account.cookie });
+    const invite = await post(alice, "/api/workspace/invite", {});
+    const reviewer = await register("Jordan Reviewer", invite.json.code);
+    assert.equal(reviewer.response.status, 201);
+    assert.equal(alice.json.workspace.id, reviewer.json.workspace.id);
+    const reviewerState = await get(reviewer, "/api/state");
+    const started = await post(alice, "/api/decisions", {
+      title: "Visibility test format", value: "Single fixed camera", reason: "Use the existing test recording.",
+      evidenceText: "The team has a single fixed camera clip."
+    });
+    assert.equal(started.response.status, 201);
+    const task = await post(alice, "/api/tasks", {
+      title: "Validate camera coverage", dueAt: "2026-12-18", status: "planned",
+      ownerPersonId: reviewerState.json.identity.personId, dependsOnDecisionId: started.json.decision.id,
+      evidenceText: "Test coverage depends on the intended capture mode."
+    });
+    assert.equal(task.response.status, 201);
+    const advance = async (from, value) => {
+      const preview = await post(alice, "/api/decision/ripple", { decisionId: from.id, proposedValue: value });
+      assert.equal(preview.response.status, 200);
+      const saved = await post(alice, "/api/decision/change", {
+        decisionId: from.id, value, previewToken: preview.json.previewToken, reason: "Approved capture plan changed."
+      });
+      assert.equal(saved.response.status, 200);
+      return saved.json.decision;
+    };
+    const v2 = await advance(started.json.decision, "Two fixed cameras");
+    const read = (account, id) => get(account, "/api/decisions/history?id=" + encodeURIComponent(id));
+    const progressFor = (result, id) => result.json.reviewProgress.find((row) => row.decisionId === id);
+    const first = await read(alice, v2.id);
+    assert.equal(first.response.status, 200);
+    assert.equal(progressFor(first, v2.id).pending, 1);
+    assert.deepEqual(progressFor(first, v2.id).reviews, [{
+      owner: "Jordan Reviewer", task: "Validate camera coverage", status: "pending", acknowledgedAt: null
+    }]);
+    const inbox = await get(reviewer, "/api/state");
+    const notice = inbox.json.notifications.find((n) => n.properties.decisionId === v2.id && n.properties.workId === task.json.task.id);
+    assert.ok(notice);
+    const details = await get(reviewer, "/api/notifications/" + notice.id + "/review");
+    assert.equal(details.response.status, 200);
+    assert.equal(details.json.proof.decision.version, 2);
+    const ack = await post(reviewer, "/api/notifications/" + notice.id + "/ack", { decisionId: v2.id, decisionVersion: 2 });
+    assert.equal(ack.response.status, 200);
+    const reviewed = progressFor(await read(alice, v2.id), v2.id);
+    assert.equal(reviewed.acknowledged, 1);
+    assert.equal(reviewed.pending, 0);
+    assert.ok(reviewed.reviews[0].acknowledgedAt);
+    assert.ok(!JSON.stringify(reviewed).includes(notice.id));
+    assert.ok(!JSON.stringify(reviewed).includes("The team has"));
+    const v3 = await advance(v2, "Walk-through recording");
+    const later = await read(alice, v3.id);
+    assert.equal(progressFor(later, v3.id).pending, 1);
+    assert.equal(progressFor(later, v3.id).acknowledged, 0);
+    assert.equal(progressFor(later, v2.id).acknowledged, 1);
+    assert.equal(progressFor(later, v2.id).current, false);
+    const v4 = await advance(v3, "Three fixed cameras");
+    const finalHistory = await read(alice, v4.id);
+    assert.equal(progressFor(finalHistory, v4.id).pending, 1);
+    assert.equal(progressFor(finalHistory, v3.id).pending, 0);
+    assert.equal(progressFor(finalHistory, v3.id).historical, 1);
+    assert.equal(progressFor(finalHistory, v3.id).acknowledged, 0);
   });
 
   test("clears a logged-out session", async () => {

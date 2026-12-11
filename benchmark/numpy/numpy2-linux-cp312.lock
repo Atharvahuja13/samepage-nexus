@@ -1,0 +1,2 @@
+# NumPy 2.0.0 Linux x86_64 / CPython 3.12 wheel on PyPI.
+numpy==2.0.0 --hash=sha256:49d9f7d256fbc804391a7f72d4a617302b1afac1112fac19b6c6cec63fe7fe8a

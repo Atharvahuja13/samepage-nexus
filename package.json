@@ -4,7 +4,9 @@
   "private": false,
   "type": "module",
   "description": "Local-first decision intelligence for teams, powered by Relate.",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "start": "node src/server.mjs",
     "dev": "node --watch src/server.mjs",
@@ -13,9 +15,18 @@
     "typecheck": "node scripts/typecheck.mjs",
     "test": "node --test",
     "benchmark": "node scripts/benchmark.mjs",
-    "verify:relate": "node scripts/verify-relate.mjs"
+    "verify:relate": "node scripts/verify-relate.mjs",
+    "build:browser-demo": "node scripts/build-browser-demo.mjs",
+    "verify:browser-demo": "npm run build:browser-demo && node scripts/verify-browser-demo.mjs",
+    "build:portable-demo": "npm run build:browser-demo && node scripts/build-portable-demo.mjs",
+    "verify:portable-demo": "npm run build:portable-demo && NEXUS_PORTABLE=1 node scripts/verify-browser-demo.mjs"
   },
   "dependencies": {
-    "@relate/relate": "1.5.0"
+    "@relate/relate": "1.5.0",
+    "@relate/relate-wasm": "1.6.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "playwright-core": "1.58.2"
   }
 }

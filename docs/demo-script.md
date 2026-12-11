@@ -22,7 +22,7 @@ Open the printed local address and choose **Open sample workspace**. Do not reco
 | 0:21–0:44 | Open **Decision ripple**. Select **Mobile callback contract**, preview **Passkey sign-in**, and show the returned paths, owners, dates, confidence labels, and evidence. | “Now I preview the decision change. A task points to its prerequisite, so Nexus follows those real relationships backward from the decision. The path reaches the mobile pilot build and partner QA two hops away. Each relationship carries its stored evidence and certainty.” |
 | 0:44–0:53 | Expand **Inspect the exact traversal direction**; briefly show the returned Cypher. | “This is the Cypher traversal executed by Relate. The persistent graph stores tasks pointing to prerequisites, so the query follows incoming dependency edges.” |
 | 0:53–1:08 | Choose **Change decision with this value**, enter a concise reason, confirm, then open **Decision history**. | “After reviewing the impact, I record a new approved version. Nexus preserves the superseded value, the rationale, and the approval in the graph.” |
-| 1:08–1:30 | Switch the synthetic identity to **Mei Tan**. Open **Review** on the partner QA notice, inspect its two-hop path and quotes, then choose **Acknowledge**. | “The owner of partner QA gets a local notice. Mei can inspect the saved task, the two-hop path, and its evidence before separately acknowledging it.” |
+| 1:08–1:30 | Switch the synthetic identity to **Mei Tan**. Open **Review** on the partner QA notice, inspect its saved two-hop path and quotes, then choose **Acknowledge v2**. | “Mei sees the evidence as it was when version 2 was committed. Her receipt records that she reviewed that exact version, without approving the decision or closing the task.” |
 | 1:30–1:52 | Open **Contradiction radar**. Show the pilot API deadline conflict, both source quotes, and resolve it by keeping the Friday freeze. | “The radar finds two entered records that give the same commitment different deadlines. It shows the source quotes, labels the match as inferred, and records the human-selected resolution.” |
 | 1:52–2:00 | Return to the graph inspector or overview. | “The core workflow runs locally on a persistent Relate store, with no API key or model call.” |
 
@@ -33,3 +33,11 @@ Open the printed local address and choose **Open sample workspace**. Do not reco
 - The scenario branch is represented as graph records and compared with real Relate traversals. It is not a native Relate database snapshot.
 - Capture the current UI and current outputs. If a click takes longer than planned, trim narration rather than speed up or conceal a failure.
 - Make the final video accessible without sign-in or payment and verify the public link before entering it in Devpost.
+
+## Optional reproducibility check
+
+After acknowledging the partner QA review for v2, save a different value as v3
+using a fresh impact preview. Mei's v3 notice requires a new acknowledgement.
+Open the old notice from the inbox via **View history** to see its unchanged path,
+quotes, and v2 receipt. In the HTTP tests, an acknowledgement sent from a stale
+tab for a superseded version is rejected, even with that notice's correct old ID.

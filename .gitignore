@@ -8,3 +8,7 @@ data/workspaces/*
 data/sessions.json
 *.log
 coverage/
+
+dist/
+
+supabase/.temp/

@@ -1,0 +1,13 @@
+{
+ "change": "scikit-learn 1.3.2 → 1.4.2 from observed estimator calls",
+ "symbols": ["sklearn.preprocessing:OneHotEncoder.__init__", "sklearn.ensemble:BaggingClassifier.__init__"],
+ "workflows": [
+   {"id":"encoder-legacy","title":"Categorical encoding via sparse="},
+   {"id":"encoder-wrapper","title":"Pipeline calls an older encoder wrapper"},
+   {"id":"encoder-current","title":"Categorical encoding via sparse_output="},
+   {"id":"encoder-default","title":"Categorical encoding via supported defaults"},
+   {"id":"bagging-legacy","title":"Bagging uses base_estimator="},
+   {"id":"bagging-current","title":"Bagging uses estimator="},
+   {"id":"scaler","title":"Numeric scaling outside watched entry points"}
+ ]
+}

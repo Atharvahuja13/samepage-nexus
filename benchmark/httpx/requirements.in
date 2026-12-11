@@ -1,0 +1,18 @@
+# Python 3.12; application workflow replay. Only HTTPX changes between runs.
+httpx==0.27.2
+starlette==0.36.3
+fastapi==0.110.0
+openai==1.55.2
+anyio==4.6.2.post1
+pydantic==2.9.2
+httpcore==1.0.7
+h11==0.14.0
+idna==3.10
+certifi==2024.8.30
+sniffio==1.3.1
+typing-extensions==4.12.2
+annotated-types==0.7.0
+pydantic-core==2.23.4
+jiter==0.7.1
+distro==1.9.0
+tqdm==4.67.1

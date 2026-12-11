@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="description" content="An interactive evidence-to-owner review demo powered by embedded Relate WebAssembly.">
+<title>SamePage Nexus • Decision Review Lab</title>
+<link rel="stylesheet" href="./styles.css">
+<script type="module" src="./main.mjs"></script>
+</head>
+<body>
+<a class="skip" href="#workbench">Skip to the demo</a>
+<header class="top"><a class="wordmark" href="#workbench" aria-label="SamePage Nexus demo"><span class="nexus-mark" aria-hidden="true">✣</span> SamePage<span class="product">Nexus</span></a><span class="runtime" id="runtime" role="status"><i></i> Starting Relate</span></header>
+<main class="shell" id="workbench">
+<section class="intro">
+  <p class="eyebrow">INTERACTIVE DEMO · RELEASE REVIEW</p>
+  <h1>One rule changes.<br><span>Who needs to act?</span></h1>
+  <p>Follow a real rule change through an illustrative team’s work. See what needs rework, what’s simply connected, and who has reviewed the new decision.</p>
+  <a class="public-jump" href="#public-case">Or replay a real project: NumPy 2.0 ↓</a>
+  <a class="public-jump" href="#workflow-trial">See which workflows an HTTPX upgrade broke ↓</a>
+  <a class="public-jump" href="#observed-trial">Watch Nexus trace actual calls ↓</a>
+</section>
+<div class="workbench">
+ <section class="panel controls" aria-labelledby="change-title">
+  <p class="eyebrow">01 / DECISION</p>
+  <h2 id="change-title">Repository topic</h2>
+  <div class="source"><p class="micro">SOURCE · NOV 13, 2026</p><blockquote>“the public repository must be tagged with the GitHub topic relate”</blockquote><a href="https://relate.devpost.com/rules" target="_blank" rel="noopener noreferrer">Read the official rule ↗</a></div>
+  <p class="hint">The rule is real. The earlier decision, team and project tasks are illustrative.</p>
+  <dl><div><dt>Current decision</dt><dd id="current">Waiting for Relate</dd></div></dl>
+  <label for="proposal">Proposed decision</label>
+  <select id="proposal" disabled><option value="Required">Make the topic required</option><option value="Optional">Keep the topic optional</option></select>
+  <button class="primary" id="trace" disabled>Trace impact <span aria-hidden="true">→</span></button>
+  <button class="secondary" id="commit" disabled>Apply this revision</button>
+  <p class="hint" id="commit-note">Preview before applying. This demo stores nothing after you close the tab.</p>
+ </section>
+ <section class="panel impacts" aria-labelledby="impact-title">
+  <p class="eyebrow">02 / EVIDENCE</p><h2 id="impact-title">Impact and proof</h2>
+  <div id="counts" class="metrics" aria-live="polite"></div>
+  <div id="results"><p class="empty">Trace the proposal to see how the rule reaches each task.</p></div>
+  <details id="baseline" hidden><summary>Compare the same case without graph evidence</summary>
+    <p class="hint">Authored labels for this one scenario, not a held-out benchmark. All methods use the same six tasks. A graph connection by itself is not evidence that work must change.</p>
+    <table><thead><tr><th>Method</th><th>Correct</th><th>False flags</th><th>Missed</th></tr></thead><tbody id="baselines"></tbody></table>
+  </details>
+  <details id="cypher-box" hidden><summary>Inspect the Cypher that ran</summary><pre id="cypher"></pre></details>
+ </section>
+</div>
+<section class="panel review" aria-labelledby="review-title">
+  <div class="review-head"><div><p class="eyebrow">03 / OWNER REVIEW</p><h2 id="review-title">Close the right revision</h2><p class="hint">Change roles to test the flow. These are sample identities, not a login.</p></div>
+  <label>Act as <select id="actor" disabled><option>Maya</option><option>Daniel</option></select></label></div>
+  <div id="reviews" class="reviews"><p class="empty">The current revision’s owner review appears here.</p></div>
+  <div class="actions"><button class="secondary" id="stale" disabled>Try acknowledging the old revision</button><button class="secondary" id="export" disabled>Save proof JSON</button></div>
+  <p id="review-status" role="status" aria-live="polite"></p>
+</section>
+<section class="panel review" aria-labelledby="replay-title">
+  <p class="eyebrow">04 / INDEPENDENT REPLAY</p><h2 id="replay-title">Can someone reproduce your result?</h2>
+  <p class="hint">Open a saved proof JSON to repeat the recorded steps in a fresh Relate graph. This checks the evidence and receipt against this demo, not the identity of a real reviewer.</p>
+  <label for="replay-file">Replay a saved proof <input id="replay-file" type="file" accept=".json,application/json" disabled></label>
+  <p id="replay-status" role="status" aria-live="polite"></p>
+</section>
+<section class="panel review" id="public-case" aria-labelledby="public-title">
+  <p class="eyebrow">05 / REAL PROJECT REPLAY</p>
+  <h2 id="public-title">When NumPy 2.0 reached its first release candidate</h2>
+  <p>Wind back to March 31, 2024. Use published dependency constraints to see which versions exclude NumPy 2.0 and trace the indirect paths. Then compare what the projects’ maintainers announced later.</p>
+  <p class="hint">Four selected open-source projects, not a benchmark. The replay does not claim that these projects used Nexus or that one package caused another package’s release.</p>
+  <div id="public-sources" class="public-sources"></div>
+  <div class="actions public-actions"><button class="primary" id="public-trace" disabled>Trace the March 31 snapshot</button><button class="secondary" id="public-outcome-button" disabled>Reveal later releases</button></div>
+  <p id="public-status" role="status" aria-live="polite"></p>
+  <div id="public-results" class="reviews"></div>
+  <div id="public-outcomes" class="public-outcomes"></div>
+  <details id="public-query-details" hidden><summary>Inspect the historical graph query</summary><pre id="public-query"></pre></details>
+</section>
+<section class="panel review" id="wheel-trial" aria-labelledby="wheel-title">
+  <p class="eyebrow">06 / CONTROLLED IMPORT TEST</p>
+  <h2 id="wheel-title">Can the graph spot what actually breaks?</h2>
+  <p>Separate test: 16 pinned packages from March 2024, first imported with NumPy 1.26.4, then imported with only NumPy replaced by 2.0.0. Relate sees package metadata, not the measured results.</p>
+  <p class="hint">Linux x86-64, CPython 3.12. One import per package is not full compatibility, and a successful import does not erase a declared install cap. The cohort was selected, not randomly sampled.</p>
+  <div class="actions public-actions"><button class="primary" id="wheel-trace" disabled>Run the metadata trace</button><button class="secondary" id="wheel-outcome" disabled>Reveal import test results</button></div>
+  <p id="wheel-status" role="status" aria-live="polite"></p>
+  <div id="wheel-result" class="reviews"></div><div id="wheel-cases" class="wheel-cases"></div>
+  <details id="wheel-query-details" hidden><summary>Inspect the import trial’s Cypher</summary><pre id="wheel-query"></pre></details>
+</section>
+<section class="panel review" id="closure-trial" aria-labelledby="closure-title">
+  <p class="eyebrow">07 / RETEST A SINGLE FIX</p>
+  <h2 id="closure-title">Find the missing dependency, then retest</h2>
+  <p>Nexus initially missed Patsy. Add imports recorded in the unchanged NumPy 1.26.4 environment. Then find what to retest after changing only pandas from 2.2.1 to 2.2.2 while NumPy stays at 2.0.0.</p>
+  <p class="hint">The original capture records successful imports in the selected workload. It can reveal optional dependencies, but it does not prove every route can execute or that every failure has the same cause.</p>
+  <div class="actions public-actions"><button class="primary" id="closure-trace" disabled>Trace the single-package repair</button><button class="secondary" id="closure-results-trigger" disabled>Reveal the measured retest</button></div>
+  <p id="closure-status" role="status" aria-live="polite"></p>
+  <div id="closure-plan"></div><div id="closure-results" class="reviews"></div>
+  <details id="closure-query-details" hidden><summary>Inspect the repair coverage Cypher</summary><pre id="closure-query"></pre></details>
+</section>
+<section class="panel review" id="workflow-trial" aria-labelledby="workflow-title">
+  <p class="eyebrow">08 / TEST THE WORKFLOW, NOT JUST THE PACKAGE</p>
+  <h2 id="workflow-title">Same dependency. Different failure.</h2>
+  <p>Trace the two constructor arguments removed by HTTPX 0.28.0. FastAPI’s test client and its explicit ASGI transport both use HTTPX, but they use different parts of it.</p>
+  <p class="hint">Ten selected historical smoke checks using pinned releases, run without network or an API key. The call paths were mapped from source; this is not a blind prediction or a study of teams using Nexus.</p>
+  <div class="actions public-actions"><button class="primary" id="workflow-trace" disabled>Prioritize the HTTPX retests</button><button class="secondary" id="workflow-reveal" disabled>Reveal measured workflow results</button><button class="secondary" id="workflow-case" disabled>Save this source map as a case</button></div>
+  <p id="workflow-status" role="status" aria-live="polite"></p>
+  <div id="workflow-scores" hidden><table><caption>Same workflows, same measured results</caption><thead><tr><th scope="col">Method</th><th scope="col">Caught</th><th scope="col">Missed</th><th scope="col">Extra flags</th></tr></thead><tbody id="workflow-table"></tbody></table></div>
+  <div id="workflow-rows" class="reviews"></div>
+  <details id="workflow-cypher" hidden><summary>Inspect the shared scope query</summary><pre id="workflow-query"></pre></details>
+</section>
+<section class="panel review" id="observed-trial" aria-labelledby="observed-title">
+  <p class="eyebrow">09 / BUILD THE GRAPH FROM OBSERVED CALLS</p>
+  <h2 id="observed-title">Use the calls your tests actually make</h2>
+  <p>Capture argument names from passing smoke tests on the old release, then compare the old and new API signatures. Nexus prioritizes workflows using a removed argument. No one has to draw the dependency links for the watched APIs.</p>
+  <p class="hint">These are selected, historical tests. The local Python recorder watches only named functions and never exports parameter values. A path it did not observe remains unknown.</p>
+  <label for="observed-case">Replay an upgrade</label>
+  <select id="observed-case" disabled><option value="httpx">HTTPX 0.27.2 → 0.28.0</option><option value="sklearn">scikit-learn 1.3.2 → 1.4.2</option></select>
+  <div class="actions public-actions"><button id="observed-trace" class="primary" disabled>Trace observed calls</button><button id="observed-reveal" class="secondary" disabled>Reveal measured smoke runs</button><button id="observed-save" class="secondary" disabled>Save the generated case</button></div>
+  <p id="observed-status" role="status" aria-live="polite"></p>
+  <div id="observed-scores" hidden><table><caption>Compared against separate, uninstrumented runs</caption><thead><tr><th scope="col">Method</th><th scope="col">Caught</th><th scope="col">Missed</th><th scope="col">Extra flags</th></tr></thead><tbody id="observed-table"></tbody></table></div>
+  <div id="observed-items" class="reviews"></div>
+</section>
+<section class="panel review" id="capsule-trial" aria-labelledby="capsule-title">
+  <p class="eyebrow">10 / BRING YOUR OWN CHANGE</p>
+  <h2 id="capsule-title">Give an independent reviewer the exact retest list</h2>
+  <p>Load a local JSON case with records, dependencies and their sources. A v2 case can say which exact feature changed. Nexus puts known matches first and keeps other linked work on the list. Export a blank checklist, fill it independently and load the results back.</p>
+  <p class="hint">Runs offline. A case fingerprint detects a checklist from the wrong version, not who filled it out. It never silently counts missing evidence as a pass.</p>
+  <div class="actions public-actions"><button class="primary" id="capsule-sample" disabled>Try the example case</button><button class="secondary" id="capsule-cloud" hidden>Load the cloud sample</button><button class="secondary" id="capsule-sample-template" disabled>Download example JSON</button><button class="secondary" id="capsule-checklist" disabled>Save blank checklist</button></div>
+  <label for="capsule-case">Load a local case <input id="capsule-case" class="capsule-file" type="file" accept=".json,application/json" disabled></label>
+  <label for="capsule-results">Load retest results <input id="capsule-results" class="capsule-file" type="file" accept=".json,application/json" disabled></label>
+  <p id="capsule-status" role="status" aria-live="polite"></p><div id="capsule-output" class="reviews"></div>
+</section>
+<footer><p>Relate runs locally in this tab. No account, API key or private workspace data.</p><a href="https://github.com/Atharvahuja13/samepage-nexus" target="_blank" rel="noopener noreferrer">Nexus source ↗</a><button id="reset" class="text-button" disabled>Reset demo</button></footer>
+</main>
+</body>
+</html>

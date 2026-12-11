@@ -115,8 +115,8 @@ export function getOverview(graph, currentUserId) {
   const people = queryRows(graph, "MATCH (p:Person) RETURN p").map((row) => entityToJson(row.p));
   const contradictions = queryRows(graph, CYPHER.contradictionList).map((row) => entityToJson(row.c));
   const counts = queryRows(graph, CYPHER.graphCounts).map((row) => ({ label: row.label, count: Number(row.count) }));
-  const notifications = queryRows(graph, CYPHER.notifications, { userId: currentUserId }).map((row) => ({
-    ...entityToJson(row.n), contradiction: entityToJson(row.c)
+  const notifications = queryRows(graph, CYPHER.notifications, { userId: currentUserId }).map(({ n, c, d }) => ({
+    ...notificationSummary(n, d), contradiction: entityToJson(c)
   }));
   return {
     project: entityToJson(project), decisions, tasks, people, contradictions, counts, notifications,
@@ -125,7 +125,12 @@ export function getOverview(graph, currentUserId) {
 }
 
 export function getMap(graph) {
-  const nodes = queryRows(graph, CYPHER.graphNodes).map((row) => entityToJson(row.n));
+  const nodes = queryRows(graph, CYPHER.graphNodes).map(({ n }) => {
+    const node = entityToJson(n);
+    if (!node.labels.includes("Notification")) return node;
+    const { reviewProofJson, ...properties } = node.properties;
+    return { ...node, properties };
+  });
   const edges = queryRows(graph, CYPHER.graphEdges).map((row) => ({
     source: entityToJson(row.a)?.id, target: entityToJson(row.b)?.id,
     type: row.r?.type, properties: row.r?.properties ?? {}
@@ -282,10 +287,55 @@ RETURN count(copy) AS copied
   }
 }
 
+function recordRippleReviews(graph, ripple, previousValue, now) {
+  const evidence = new Map(ripple.evidence.map((artifact) => [artifact.id, artifact.properties]));
+  const notified = new Set();
+  for (const impact of ripple.impacts.filter((item) => item.labels.includes("Task"))) {
+    for (const { person } of queryRows(graph, CYPHER.owners, { workId: impact.id })) {
+      const owner = props(person);
+      const key = `${owner.id}:${impact.id}`;
+      if (!owner.userId || notified.has(key)) continue;
+      notified.add(key);
+      const { id: decisionId, properties: decision } = ripple.decision;
+      const nodes = impact.path.filter((item) => item.kind === "node");
+      let edgeIndex = 0;
+      const sources = [];
+      const reviewPath = impact.path.map((item) => {
+        if (item.kind === "node") return { kind: "node", id: item.id, title: item.title, labels: item.labels };
+        // runRipple starts at the changed decision and walks incoming edges, so
+        // the next node depends on the previous one in the stored graph.
+        const sourceId = nodes[edgeIndex + 1].id;
+        const targetId = nodes[edgeIndex++].id;
+        const evidenceId = item.properties?.evidenceId ?? null;
+        const artifact = evidence.get(evidenceId);
+        const certainty = ["confirmed", "inferred"].includes(item.properties?.certainty) ? item.properties.certainty : "unknown";
+        sources.push({
+          relationship: item.type, sourceId, targetId, certainty, evidenceId,
+          title: artifact?.title ?? null, quote: artifact?.quote ?? artifact?.excerpt ?? null
+        });
+        return { kind: "relationship", type: item.type, sourceId, targetId, properties: { certainty, evidenceId } };
+      });
+      const proof = {
+        recordedAt: now,
+        decision: { id: decisionId, version: decision.version, title: decision.title, previousValue, value: decision.value },
+        task: { id: impact.id, title: impact.title, owner: owner.name, dueAt: impact.properties.dueAt, status: impact.properties.status },
+        impactState: impact.impactState, certainty: impact.certainty, path: reviewPath, sources
+      };
+      graph.connection.query(
+        "MATCH (p:Person {id: $personId}), (d:Decision {id: $decisionId}) CREATE (n:Notification {id: $id, userId: $userId, kind: 'decision_ripple', status: 'pending', title: 'A decision may affect your work', body: $body, createdAt: $now, workId: $workId, decisionId: $decisionId, decisionVersion: $decisionVersion, previousValue: $previousValue, proposedValue: $proposedValue, reviewProofJson: $proof}), (p)-[:RECEIVES]->(n), (n)-[:ABOUT]->(d)",
+        { personId: owner.id, userId: owner.userId, id: `notification-${randomUUID()}`, workId: impact.id, decisionId,
+          body: `“${impact.title}” is connected to the updated decision. Review the saved dependency path.`,
+          now, decisionVersion: decision.version, previousValue, proposedValue: ripple.proposedValue, proof: JSON.stringify(proof) }
+      );
+    }
+  }
+}
+
 export function changeDecision(graph, { decisionId, value, reason, actorName, actorUserId, personId }) {
   const oldRow = queryOne(graph, CYPHER.decisionById, { decisionId });
   if (!oldRow) throw Object.assign(new Error("Decision not found"), { status: 404 });
   const old = props(oldRow.d);
+  if (old.current !== true) throw Object.assign(new Error("This decision version has been superseded. Preview the current decision instead."), { status: 409 });
   const nextValue = String(value ?? "").trim();
   if (nextValue.length < 3 || nextValue.length > 240) throw Object.assign(new Error("Enter a decision of 3–240 characters."), { status: 400 });
   if (nextValue === old.value) throw Object.assign(new Error("The new decision matches the current one."), { status: 400 });
@@ -296,7 +346,7 @@ export function changeDecision(graph, { decisionId, value, reason, actorName, ac
   const approver = (personId && queryOne(graph, "MATCH (p:Person {id: $id}) RETURN p", { id: personId }))
     ?? (actorUserId && queryOne(graph, "MATCH (p:Person {userId: $id}) RETURN p", { id: actorUserId }));
   const approverId = props(approver?.p).id ?? null;
-  transact(graph, (connection) => {
+  return transact(graph, (connection) => {
     connection.query(
       "CREATE (a:Artifact {id: $artifactId, title: 'Decision change rationale', kind: 'Decision record', date: $date, quote: $reason, author: $actorName, certainty: 'confirmed'}), (n:Decision {id: $newId, chainId: $chainId, title: $title, topicKey: $topicKey, value: $value, current: true, version: $version, status: 'approved', updatedAt: $date, proposedBy: $actorName, actorUserId: $actorUserId, reason: $reason, quote: $reason, approvedAt: $date, approvedBy: $actorName, approvedByUserId: $actorUserId}), (a)-[:EVIDENCES {certainty: 'confirmed'}]->(n)",
       { artifactId, date: now, reason: String(reason ?? "").trim().slice(0, 500), actorName, actorUserId: actorUserId ?? null, newId, chainId: old.chainId, title: old.title, topicKey: old.topicKey, value: nextValue, version: newVersion }
@@ -304,8 +354,10 @@ export function changeDecision(graph, { decisionId, value, reason, actorName, ac
     connection.query("MATCH (old:Decision {id: $oldId}), (next:Decision {id: $newId}) SET old.current = false, old.status = 'superseded' CREATE (old)-[:SUPERSEDED_BY {changedAt: $date, reason: $reason}]->(next)", { oldId: decisionId, newId, date: now, reason: String(reason ?? "").trim().slice(0, 500) });
     if (approverId) connection.query("MATCH (p:Person {id: $personId}), (d:Decision {id: $decisionId}) CREATE (p)-[:APPROVED {approvedAt: $now, certainty: 'confirmed'}]->(d)", { personId: approverId, decisionId: newId, now });
     duplicateIncomingEdges(connection, decisionId, newId);
+    const ripple = runRipple(graph, newId, nextValue);
+    recordRippleReviews(graph, ripple, old.value, now);
+    return ripple;
   });
-  return runRipple(graph, newId, nextValue);
 }
 
 function stableConflictId(kind, records, discriminator) {
@@ -429,29 +481,123 @@ export function resolveContradiction(graph, { contradictionId, winningRecordId, 
   return { id: contradictionId, status: "resolved", resolvedBy: actorUserId, winningRecordId: winnerId, winningRecordType: winnerType };
 }
 
-export function acknowledgeNotification(graph, { notificationId, userId, personId }) {
-  const notification = queryOne(graph, "MATCH (n:Notification {id: $id}) RETURN n", { id: notificationId });
-  if (!notification || props(notification.n).userId !== userId) throw Object.assign(new Error("Notification not found for this account"), { status: 404 });
-  const notice = props(notification.n);
-  const existing = queryOne(graph,
+function savedReviewProof(notification, decision) {
+  const notice = props(notification);
+  const revision = props(decision);
+  if (notice.kind !== "decision_ripple" || !notice.reviewProofJson ||
+      notice.decisionId !== revision.id || notice.decisionVersion !== revision.version) return null;
+  try {
+    const proof = JSON.parse(notice.reviewProofJson);
+    return proof?.decision?.id === revision.id && proof.decision.version === revision.version &&
+      proof.task?.id === notice.workId && Array.isArray(proof.path) && Array.isArray(proof.sources) ? proof : null;
+  } catch { return null; }
+}
+
+// Workspace-visible progress, not the recipient's evidence or acknowledgement token.
+export function getDecisionReviewProgress(graph, history) {
+  const progress = new Map(history.map((revision) => [revision.id, {
+    decisionId: revision.id, version: revision.properties.version, current: revision.properties.current === true,
+    acknowledged: 0, pending: 0, historical: 0, legacy: 0, reviews: []
+  }]));
+  if (!progress.size) return [];
+  const rows = queryRows(graph, `
+    MATCH (person:Person)-[:RECEIVES]->(n:Notification {kind:'decision_ripple'})-[:ABOUT]->(d:Decision)
+    WHERE d.id IN $decisionIds AND n.userId = person.userId
+    OPTIONAL MATCH (person)-[:ACKNOWLEDGED]->(a:Acknowledgement)-[:ABOUT]->(n)
+    RETURN person, n, d, a ORDER BY n.createdAt, n.workId, person.name
+  `, { decisionIds: [...progress.keys()] });
+  const seen = new Set();
+  for (const { person, n, d, a } of rows) {
+    const note = props(n), decision = props(d), owner = props(person), receipt = props(a);
+    if (seen.has(note.id)) continue;
+    seen.add(note.id);
+    const revision = progress.get(decision.id);
+    const proof = savedReviewProof(n, d);
+    const acknowledged = Boolean(proof && receipt.id && receipt.userId === note.userId &&
+      receipt.decisionId === decision.id && receipt.decisionVersion === decision.version &&
+      note.status === "acknowledged");
+    const status = !proof ? "legacy" : acknowledged ? "acknowledged" : !revision.current ? "historical" : "pending";
+    revision[status]++;
+    revision.reviews.push({
+      owner: proof?.task?.owner || owner.name || "Unrecorded owner",
+      task: proof?.task?.title || "Earlier review",
+      status, acknowledgedAt: acknowledged ? receipt.createdAt ?? null : null
+    });
+  }
+  return [...progress.values()];
+}
+
+function notificationSummary(notification, decision, proof = savedReviewProof(notification, decision)) {
+  const item = entityToJson(notification);
+  const { reviewProofJson, ...properties } = item.properties;
+  if (properties.kind !== "decision_ripple") return { ...item, properties };
+  const reviewState = !proof ? "legacy" : props(decision).current === true ? "current" : "superseded";
+  // Historical acknowledgements remain facts about the old version; they
+  // never count as acknowledgement of the replacement.
+  if (properties.status === "pending" && reviewState !== "current") properties.status = "historical";
+  return { ...item, properties, reviewState };
+}
+
+function notificationFor(graph, { notificationId, userId, personId }) {
+  const notification = queryOne(graph,
+    "MATCH (p:Person {id: $personId, userId: $userId})-[:RECEIVES]->(n:Notification {id: $id, userId: $userId}) OPTIONAL MATCH (n)-[:ABOUT]->(d:Decision) RETURN n, d",
+    { id: notificationId, userId, personId }
+  );
+  if (!notification) throw Object.assign(new Error("Notification not found for this account"), { status: 404 });
+  return notification;
+}
+
+function findAcknowledgement(graph, notificationId, personId) {
+  return queryOne(graph,
     "MATCH (p:Person {id: $personId})-[:ACKNOWLEDGED]->(a:Acknowledgement)-[:ABOUT]->(n:Notification {id: $id}) RETURN a",
     { personId, id: notificationId }
-  );
+  )?.a;
+}
+
+export function getNotificationReview(graph, identity) {
+  const { n, d } = notificationFor(graph, identity);
+  const proof = savedReviewProof(n, d);
+  const notification = notificationSummary(n, d, proof);
+  if (notification.properties.kind !== "decision_ripple") throw Object.assign(new Error("This notification is not a decision review."), { status: 404 });
+  const receipt = findAcknowledgement(graph, identity.notificationId, identity.personId);
+  return {
+    notification, proof, acknowledgement: receipt ? entityToJson(receipt) : null,
+    canAcknowledge: notification.reviewState === "current" && notification.properties.status === "pending"
+  };
+}
+
+export function acknowledgeNotification(graph, { notificationId, userId, personId, expectedDecisionId, expectedVersion }) {
+  const notification = notificationFor(graph, { notificationId, userId, personId });
+  const notice = props(notification.n);
+  const isDecisionReview = notice.kind === "decision_ripple";
+  if (isDecisionReview) {
+    const summary = notificationSummary(notification.n, notification.d);
+    if (summary.reviewState !== "current") throw Object.assign(new Error("This notice is historical and cannot acknowledge the current decision. Open the latest review from your inbox."), { status: 409 });
+    if (expectedDecisionId !== notice.decisionId || expectedVersion !== notice.decisionVersion) {
+      throw Object.assign(new Error("Open this notice and review its exact decision version before acknowledging."), { status: 409 });
+    }
+  }
+  const existing = findAcknowledgement(graph, notificationId, personId);
+  const revision = isDecisionReview ? { decisionId: notice.decisionId, decisionVersion: notice.decisionVersion } : {};
   if (notice.status === "acknowledged" || existing) {
     return {
       id: notificationId,
       status: "acknowledged",
-      acknowledgedAt: notice.acknowledgedAt ?? props(existing?.a).createdAt ?? null,
-      acknowledgementId: props(existing?.a).id ?? null,
-      alreadyAcknowledged: true
+      acknowledgedAt: notice.acknowledgedAt ?? props(existing).createdAt ?? null,
+      acknowledgementId: props(existing).id ?? null,
+      alreadyAcknowledged: true,
+      ...revision
     };
   }
   const now = new Date().toISOString();
   const acknowledgementId = `ack-${randomUUID()}`;
   transact(graph, (connection) => {
     connection.query("MATCH (p:Person {id: $personId}), (n:Notification {id: $id}) SET n.status = 'acknowledged', n.acknowledgedAt = $now CREATE (a:Acknowledgement {id: $ackId, userId: $userId, createdAt: $now}), (p)-[:ACKNOWLEDGED]->(a), (a)-[:ABOUT]->(n)", { id: notificationId, now, userId, personId, ackId: acknowledgementId });
+    if (isDecisionReview) {
+      connection.query("MATCH (a:Acknowledgement {id: $ackId}), (d:Decision {id: $decisionId}) SET a.decisionId = $decisionId, a.decisionVersion = $decisionVersion CREATE (a)-[:ABOUT]->(d)", { ackId: acknowledgementId, ...revision });
+    }
   });
-  return { id: notificationId, status: "acknowledged", acknowledgedAt: now, acknowledgementId, alreadyAcknowledged: false };
+  return { id: notificationId, status: "acknowledged", acknowledgedAt: now, acknowledgementId, alreadyAcknowledged: false, ...revision };
 }
 
 export function createScenario(graph, { decisionId, value, name, reason, actorUserId, actorName }) {

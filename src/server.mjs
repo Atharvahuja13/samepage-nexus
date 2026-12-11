@@ -13,10 +13,9 @@ import { DATA_DIR, openGraph, graphFileInfo, RELATE_VERSION } from "./graph/rela
 import { ensureDemoSeed, ensureWorkspaceSeed } from "./graph/seed.mjs";
 import {
   acknowledgeNotification, approveDecision, askGraph, changeDecision, createDecision, createScenario, createTask, exportGraphPack,
-  getHistory, getMap, getOverview, importGraphPack, resolveContradiction, runRipple,
+  getDecisionReviewProgress, getHistory, getMap, getNotificationReview, getOverview, importGraphPack, resolveContradiction, runRipple,
   scanContradictions, updateTask
 } from "./graph/service.mjs";
-import { CYPHER } from "./graph/queries.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PUBLIC_DIR = path.join(ROOT, "public");
@@ -153,25 +152,6 @@ function serveStatic(req, res, url) {
   createReadStream(file).pipe(res);
 }
 
-function createRippleNotifications(graph, ripple) {
-  const notified = new Set();
-  const previous = graph.connection.query("MATCH (prior:Decision)-[:SUPERSEDED_BY]->(current:Decision {id: $decisionId}) RETURN prior", { decisionId: ripple.decision.id }).rows[0]?.prior?.properties;
-  for (const impact of ripple.impacts) {
-    const owners = graph.connection.query(CYPHER.owners, { workId: impact.id }).rows;
-    for (const row of owners) {
-      const person = row.person?.properties;
-      if (!person?.userId || notified.has(`${person.userId}:${impact.id}`)) continue;
-      notified.add(`${person.userId}:${impact.id}`);
-      graph.connection.query("MATCH (p:Person {id: $personId}) CREATE (n:Notification {id: $id, userId: $userId, kind: 'decision_ripple', status: 'pending', title: 'A decision may affect your work', body: $body, createdAt: $now, workId: $workId, decisionId: $decisionId, previousValue: $previousValue, proposedValue: $proposedValue}), (p)-[:RECEIVES]->(n)", {
-        personId: person.id, id: `notification-${randomUUID()}`, userId: person.userId,
-        body: `“${impact.title}” is connected to the updated decision. Review the cited dependency path.`,
-        now: new Date().toISOString(), workId: impact.id, decisionId: ripple.decision.id,
-        previousValue: previous?.value ?? null, proposedValue: ripple.proposedValue
-      });
-    }
-  }
-}
-
 function workspaceLabel(session) {
   const workspaces = workspacesForSession(session);
   return workspaces.find((workspace) => workspace.id === session.workspaceId)?.name ?? "Workspace";
@@ -220,7 +200,7 @@ async function handleApi(req, res, url) {
   if (req.method === "GET" && url.pathname === "/api/state") {
     return json(res, 200, {
       ...getOverview(graph, session.userId),
-      identity: { name: session.displayName, userId: session.userId, personId: session.personId, demo: session.demo },
+      identity: { name: session.displayName, userId: session.userId, personId: session.personId, demo: session.demo, role: session.role, workspaceId: session.workspaceId },
       workspaceName: workspaceLabel(session), workspaces: workspacesForSession(session), relateVersion: RELATE_VERSION
     });
   }
@@ -228,7 +208,8 @@ async function handleApi(req, res, url) {
   if (req.method === "GET" && url.pathname === "/api/graph/info") return json(res, 200, { ...graphFileInfo(graph), relateVersion: RELATE_VERSION, schema: "samepage-nexus/1" });
   if (req.method === "GET" && url.pathname === "/api/decisions/history") {
     const id = url.searchParams.get("id");
-    return json(res, 200, { history: getHistory(graph, id) });
+    const history = getHistory(graph, id);
+    return json(res, 200, { history, reviewProgress: getDecisionReviewProgress(graph, history) });
   }
   if (req.method === "GET" && url.pathname === "/api/scenarios") {
     const rows = graph.connection.query(
@@ -256,8 +237,10 @@ async function handleApi(req, res, url) {
   }
   if (req.method === "POST" && url.pathname === "/api/workspace/switch") {
     const body = await readJson(req);
-    if (!workspacesForSession(session).some((workspace) => workspace.id === body.workspaceId)) return json(res, 403, { error: "This account cannot access that workspace." });
+    const selected = workspacesForSession(session).find((workspace) => workspace.id === body.workspaceId);
+    if (!selected) return json(res, 403, { error: "This account cannot access that workspace." });
     session.workspaceId = body.workspaceId;
+    if (!session.demo) session.role = selected.ownerId === session.userId ? "Workspace owner" : "Workspace member";
     return json(res, 200, { workspaceName: workspaceLabel(session) });
   }
   if (req.method === "POST" && url.pathname === "/api/workspace/invite") {
@@ -293,9 +276,7 @@ async function handleApi(req, res, url) {
     if (rippleSnapshotHash(currentRipple) !== preview.snapshotHash) {
       return json(res, 409, { error: "The project graph changed after preview. Review a fresh impact analysis before confirming." });
     }
-    const ripple = changeDecision(graph, { ...body, actorName: session.displayName, actorUserId: session.userId, personId: session.personId });
-    createRippleNotifications(graph, ripple);
-    return json(res, 200, ripple);
+    return json(res, 200, changeDecision(graph, { ...body, actorName: session.displayName, actorUserId: session.userId, personId: session.personId }));
   }
   const decisionApprovalMatch = url.pathname.match(/^\/api\/decisions\/([^/]+)\/approve$/);
   if (req.method === "POST" && decisionApprovalMatch) {
@@ -350,7 +331,15 @@ async function handleApi(req, res, url) {
   }
   const acknowledgeMatch = url.pathname.match(/^\/api\/notifications\/([^/]+)\/ack$/);
   if (req.method === "POST" && acknowledgeMatch) {
-    return json(res, 200, acknowledgeNotification(graph, { notificationId: decodeURIComponent(acknowledgeMatch[1]), userId: session.userId, personId: session.personId }));
+    const body = await readJson(req);
+    return json(res, 200, acknowledgeNotification(graph, {
+      notificationId: decodeURIComponent(acknowledgeMatch[1]), userId: session.userId, personId: session.personId,
+      expectedDecisionId: body.decisionId, expectedVersion: body.decisionVersion
+    }));
+  }
+  const reviewMatch = url.pathname.match(/^\/api\/notifications\/([^/]+)\/review$/);
+  if (req.method === "GET" && reviewMatch) {
+    return json(res, 200, getNotificationReview(graph, { notificationId: decodeURIComponent(reviewMatch[1]), userId: session.userId, personId: session.personId }));
   }
   if (req.method === "POST" && url.pathname === "/api/scenarios") {
     const body = await readJson(req);
@@ -370,6 +359,7 @@ async function handleApi(req, res, url) {
     const person = importedGraph.connection.query("MATCH (p:Person {id: $id}) RETURN p", { id: currentUser.personId }).rows[0];
     if (!person) importedGraph.connection.query("CREATE (p:Person {id: $id, userId: $userId, name: $name, role: 'Workspace owner', initials: $initials, color: '#7289df'})", { id: currentUser.personId, userId: session.userId, name: currentUser.name, initials: currentUser.name.split(/\s+/).map((part) => part[0]).join("").slice(0, 2).toUpperCase() });
     session.workspaceId = newWorkspaceId;
+    session.role = "Workspace owner";
     return json(res, 201, { workspace: { id: newWorkspaceId, name: workspace.name }, message: "Imported into a separate local Relate store." });
   }
 

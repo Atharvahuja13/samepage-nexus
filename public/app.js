@@ -112,8 +112,9 @@ function syncAuthMode() {
     : "Sign in to reopen your private workspace on this device.";
   $("#auth-toggle-text").textContent = creating ? "Already have a workspace?" : "New to Nexus?";
   $("#auth-toggle").textContent = creating ? "Sign in" : "Create workspace";
-  $("#auth-submit").innerHTML = creating ? "Create a private workspace <span>→</span>" : "Sign in to your workspace <span>→</span>";
-  $("#name-field").hidden = !creating;
+  syncAuthSubmit();
+  $("#auth-join").hidden = !creating;
+  if (!creating) { $("#auth-invite-code").value = ""; $("#auth-join").open = false; }
   $("#open-demo").hidden = !creating;
   $("#password-label").textContent = creating ? "Create a password" : "Password";
   $("#auth-password").autocomplete = creating ? "new-password" : "current-password";
@@ -121,6 +122,12 @@ function syncAuthMode() {
   $("#auth-hint").textContent = creating
     ? "Your password is stored only as a salted hash on this device."
     : "Your workspace and graph stay on this device.";
+}
+
+function syncAuthSubmit() {
+  const creating = app.authMode === "create";
+  const label = creating ? $("#auth-invite-code").value.trim() ? "Join the workspace" : "Create a private workspace" : "Sign in to your workspace";
+  $("#auth-submit").innerHTML = escapeHTML(label) + " <span>→</span>";
 }
 
 async function openWorkspace() {
@@ -133,7 +140,7 @@ async function openWorkspace() {
     $("#user-name").textContent = app.state.identity.name;
     $("#user-avatar").textContent = initials(app.state.identity.name);
     $("#top-avatar").textContent = initials(app.state.identity.name);
-    $("#user-role").textContent = app.state.identity.demo ? "Sample teammate" : "Workspace member";
+    $("#user-role").textContent = app.state.identity.demo ? "Sample teammate" : app.state.identity.role || "Workspace member";
     renderPeople();
     renderPage();
   } catch (error) {
@@ -152,6 +159,7 @@ async function refreshState() {
   $("#user-name").textContent = app.state.identity.name;
   $("#user-avatar").textContent = initials(app.state.identity.name);
   $("#top-avatar").textContent = initials(app.state.identity.name);
+  $("#user-role").textContent = app.state.identity.demo ? "Sample teammate" : app.state.identity.role || "Workspace member";
   renderPeople();
 }
 
@@ -170,13 +178,18 @@ function setIcons() {
   });
 }
 
+function setSidebar(open) {
+  $("#sidebar").classList.toggle("open", open);
+  $("#mobile-menu").setAttribute("aria-expanded", String(open));
+}
+
 function openView(view) {
   app.view = view;
   app.preview = null;
   app.answer = null;
   app.scenarioResult = null;
   app.history = null;
-  $("#sidebar").classList.remove("open");
+  setSidebar(false);
   $$(".nav-item").forEach((item) => item.classList.toggle("active", item.dataset.view === view));
   if (view === "map") loadMap().then(renderPage).catch(showPageError);
   if (view === "radar") scanRadar().then(renderPage).catch(showPageError);
@@ -220,7 +233,13 @@ function renderGraphCountRow(row, maximum) {
 function renderNotificationRows(notifications) {
   return notifications.map((notice) => {
     const p = props(notice);
-    return '<div class="notification-row' + (p.status === "pending" ? ' pending' : '') + '"><span class="notification-icon" aria-hidden="true">↗</span><div class="notification-copy"><strong>' + escapeHTML(p.title || "Project update") + '</strong><small>' + escapeHTML(p.body || "A connected decision has changed.") + '</small>' + (p.status === "acknowledged" ? '<span class="status-label acknowledged-label">Acknowledged</span>' : '<span class="status-label pending-label">Review needed · not acknowledged</span>') + '</div>' + button("Review", "review-notification", "soft-button", ' data-id="' + escapeHTML(notice.id) + '"') + '</div>';
+    const version = p.decisionVersion == null ? "" : " · v" + p.decisionVersion;
+    const isHistorical = notice.reviewState === "superseded" || notice.reviewState === "legacy";
+    const label = p.status === "acknowledged"
+      ? "Acknowledged" + version + (isHistorical ? " · history" : "")
+      : isHistorical ? (notice.reviewState === "legacy" ? "Legacy notice · history" : "Superseded" + version + " · history")
+        : "Review needed" + version;
+    return '<div class="notification-row' + (p.status === "pending" ? ' pending' : '') + '"><span class="notification-icon" aria-hidden="true">↗</span><div class="notification-copy"><strong>' + escapeHTML(p.title || "Project update") + '</strong><small>' + escapeHTML(p.body || "A connected decision has changed.") + '</small><span class="status-label ' + (p.status === "pending" ? 'pending-label' : 'acknowledged-label') + '">' + escapeHTML(label) + '</span></div>' + button(isHistorical ? "View history" : "Review", "review-notification", "soft-button", ' data-id="' + escapeHTML(notice.id) + '"') + '</div>';
   }).join("");
 }
 
@@ -571,70 +590,27 @@ function renderStoredRelationshipPath(path) {
   }).join("") + '</div>';
 }
 
-function notificationDependencyPaths(map, taskId, exactDecisionId) {
-  const nodes = new Map((map.nodes || []).map((node) => [String(node.id), node]));
-  const links = (map.edges || []).filter((edge) => ["DEPENDS_ON", "ASSUMES"].includes(edge.type));
-  const outgoing = new Map();
-  links.forEach((edge) => {
-    const key = String(edge.source);
-    if (!outgoing.has(key)) outgoing.set(key, []);
-    outgoing.get(key).push(edge);
-  });
-  const walkTo = (targetId) => {
-    const target = String(targetId);
-    const queue = [{ id: String(taskId), nodeIds: [String(taskId)], edges: [] }];
-    while (queue.length) {
-      const item = queue.shift();
-      if (item.id === target) return item;
-      if (item.edges.length >= 8) continue;
-      for (const edge of outgoing.get(item.id) || []) {
-        const nextId = String(edge.target);
-        if (item.nodeIds.includes(nextId)) continue;
-        queue.push({ id: nextId, nodeIds: [...item.nodeIds, nextId], edges: [...item.edges, edge] });
-      }
-    }
-    return null;
-  };
-  const toDisplay = (found, decisionId, exact) => {
-    if (!found) return null;
-    const path = [];
-    found.nodeIds.forEach((id, index) => {
-      const node = nodes.get(id);
-      if (node) path.push({ kind: "node", id: node.id, labels: node.labels, title: nodeTitle(node), properties: props(node) });
-      if (found.edges[index]) {
-        const edge = found.edges[index];
-        path.push({ kind: "relationship", type: edge.type, sourceId: edge.source, targetId: edge.target, properties: edge.properties || {} });
-      }
-    });
-    return { decisionId: String(decisionId), exact, nodeIds: found.nodeIds, edges: found.edges, path: path.reverse() };
-  };
-  if (exactDecisionId) {
-    const exact = walkTo(exactDecisionId);
-    return exact ? [toDisplay(exact, exactDecisionId, true)] : [];
+function renderDecisionReview(review) {
+  const proof = review.proof;
+  const notice = props(review.notification);
+  if (!proof) {
+    return '<div class="notification-impact-detail"><div class="impact-detail-banner"><strong>Historical notice</strong><span>This notice predates saved version evidence. It cannot count as a review of the current decision.</span></div><p>' + escapeHTML(notice.body) + '</p></div>';
   }
-  const candidates = (map.nodes || [])
-    .filter((node) => (node.labels || []).includes("Decision") && props(node).current !== false)
-    .map((node) => ({ node, found: walkTo(node.id) }))
-    .filter((item) => item.found)
-    .sort((a, b) => a.found.edges.length - b.found.edges.length || nodeTitle(a.node).localeCompare(nodeTitle(b.node)))
-    .slice(0, 3);
-  return candidates.map((item) => toDisplay(item.found, item.node.id, false));
+  const { decision, task } = proof;
+  const historical = review.notification.reviewState !== "current";
+  const receipt = props(review.acknowledgement);
+  const evidence = proof.sources.map((source) => {
+    const edge = source.relationship + " · " + titleCase(source.certainty);
+    if (!source.quote) return '<div class="notification-evidence missing"><small>' + escapeHTML(edge) + '</small>No source quote was saved for this relationship.</div>';
+    return '<blockquote class="notification-evidence"><small>' + escapeHTML(edge + " · " + (source.title || "Source") + (source.evidenceId ? " · " + source.evidenceId : "")) + '</small>' + escapeHTML(source.quote) + '</blockquote>';
+  }).join("");
+  const outcome = receipt.id
+    ? '<p class="notification-source-note">Acknowledged version ' + escapeHTML(decision.version) + ' on ' + escapeHTML(dateLabel(receipt.createdAt)) + '. Receipt: ' + escapeHTML(receipt.id) + '</p>'
+    : "";
+  return '<div class="notification-impact-detail"><div class="impact-detail-banner"><strong>' + (historical ? 'Superseded · history only' : 'Current decision review') + '</strong><span>' + (historical ? 'This version can no longer be acknowledged. Any prior receipt applies to this version only.' : 'Acknowledging records that you reviewed this version. It does not approve the decision or complete the task.') + '</span></div><section class="impact-detail-block"><div class="impact-detail-heading"><div><small>DECISION VERSION ' + escapeHTML(decision.version) + '</small><h3>' + escapeHTML(decision.title) + '</h3></div><span class="status-chip">' + escapeHTML(titleCase(proof.impactState)) + '</span></div><div class="notification-value-change"><small>RECORDED DECISION CHANGE</small><strong>' + escapeHTML(decision.previousValue) + ' <span>→</span> ' + escapeHTML(decision.value) + '</strong></div><div class="notification-task-meta"><span><small>AFFECTED WORK</small><strong>' + escapeHTML(task.title) + '</strong></span><span><small>OWNER AT CHANGE</small><strong>' + escapeHTML(task.owner || "Not recorded") + '</strong></span><span><small>DUE AT CHANGE</small><strong>' + escapeHTML(dateLabel(task.dueAt)) + '</strong></span></div><div class="impact-path-label">Dependency path at the time of the change</div>' + renderPath(proof.path) + '<div class="notification-evidence-list">' + evidence + '</div></section>' + outcome + '<p class="notification-source-note">This path and source text were saved from Relate with the decision. Later edits cannot rewrite this review.</p></div>';
 }
 
-function notificationEvidenceForEdge(edge, map) {
-  const nodes = new Map((map.nodes || []).map((node) => [String(node.id), node]));
-  const endpoints = new Set([String(edge.source), String(edge.target)]);
-  const artifactIds = new Set();
-  if (edge.properties?.evidenceId) artifactIds.add(String(edge.properties.evidenceId));
-  for (const link of map.edges || []) {
-    if (!["EVIDENCES", "SUPPORTS"].includes(link.type) || !endpoints.has(String(link.target))) continue;
-    const artifact = nodes.get(String(link.source));
-    if ((artifact?.labels || []).includes("Artifact")) artifactIds.add(String(link.source));
-  }
-  return [...artifactIds].map((id) => nodes.get(id)).filter((node) => (node?.labels || []).includes("Artifact"));
-}
-
-function notificationImpactMarkup(notice, map) {
+function renderResolutionReview(notice, map) {
   const record = props(notice);
   const nodes = new Map((map.nodes || []).map((node) => [String(node.id), node]));
   const conflict = props(notice.contradiction);
@@ -661,50 +637,7 @@ function notificationImpactMarkup(notice, map) {
     const affectedSummary = positionSummary(affectedRecord, conflict.winningRecordType, record.recordId);
     return '<div class="notification-impact-detail"><div class="impact-detail-banner"><strong>Resolved conflict</strong><span>This notice links to the saved contradiction record and its chosen resolution.</span></div><section class="impact-detail-block"><div class="impact-detail-heading"><div><small>LINKED CONTRADICTION · ' + escapeHTML(titleCase(conflict.status || "resolved")) + '</small><h3>' + escapeHTML(conflict.title || "Conflict") + '</h3></div><span class="status-chip ' + escapeHTML(conflict.certainty || "inferred") + '">' + escapeHTML(titleCase(conflict.certainty || "inferred")) + '</span></div><p class="subtle-note">Rule: ' + escapeHTML(conflict.rule || "related records differ") + '</p><div class="notification-task-meta"><span><small>YOUR LINKED RECORD</small><strong>' + escapeHTML(affectedSummary.title) + '</strong></span><span><small>CHOSEN POSITION</small><strong>' + escapeHTML(winnerSummary.title) + '</strong></span><span><small>RESOLVED</small><strong>' + escapeHTML(conflict.resolvedAt ? dateLabel(conflict.resolvedAt) : "Not recorded") + '</strong></span></div><div class="notification-value-change"><small>RESOLUTION NOTE</small><strong>' + escapeHTML(conflict.resolution || "No resolution note was stored.") + '</strong></div><div class="notification-evidence-list">' + evidenceMarkup + '</div></section><p class="notification-source-note">The contradiction, linked records, resolution note, and evidence quotes come from this notice’s stored Relate relationship.</p></div>';
   }
-  const workId = record.workId || record.recordId;
-  const task = nodes.get(String(workId));
-  if (!task || !(task.labels || []).includes("Task")) {
-    if (conflict.id || conflict.title) {
-      return '<div class="notification-impact-detail"><div class="impact-detail-banner"><strong>Conflict update</strong><span>This notice is linked to a stored contradiction record.</span></div><section class="impact-detail-block"><h3>' + escapeHTML(conflict.title || "Contradiction") + '</h3><p>' + escapeHTML(conflict.status ? titleCase(conflict.status) : "Status not recorded") + '</p>' + [conflict.evidenceA, conflict.evidenceB].filter(Boolean).map((quote, index) => '<blockquote class="notification-evidence"><small>Stored conflict evidence ' + (index + 1) + '</small>' + escapeHTML(quote) + '</blockquote>').join("") + '</section></div>';
-    }
-    return '<div class="notification-impact-detail"><div class="impact-detail-banner"><strong>Task details unavailable</strong><span>This notification does not link to a task record in the current Relate graph.</span></div><p class="subtle-note">No task, dependency path, or evidence quote was returned for this notice. It remains unacknowledged until you choose the separate Acknowledge action.</p></div>';
-  }
-
-  const taskProps = props(task);
-  const ownerEdge = (map.edges || []).find((edge) => edge.type === "OWNS" && String(edge.target) === String(task.id));
-  const ownerNode = ownerEdge ? nodes.get(String(ownerEdge.source)) : null;
-  const ownerName = taskProps.owner || props(ownerNode).name || "Owner not recorded";
-  const paths = notificationDependencyPaths(map, task.id, record.decisionId);
-  const pathCards = paths.map((item) => {
-    const decision = nodes.get(item.decisionId);
-    const decisionProps = props(decision);
-    const title = nodeTitle(decision || { properties: { title: "Decision unavailable" } });
-    const value = decisionProps.value;
-    const change = record.previousValue != null && record.proposedValue != null
-      ? '<div class="notification-value-change"><small>RECORDED DECISION CHANGE</small><strong>' + escapeHTML(String(record.previousValue)) + ' <span>→</span> ' + escapeHTML(String(record.proposedValue)) + '</strong></div>'
-      : '<div class="notification-value-change"><small>' + (item.exact ? 'CURRENT DECISION VALUE' : 'CANDIDATE CURRENT DECISION') + '</small><strong>' + escapeHTML(value == null ? "Value not recorded" : String(value)) + '</strong>' + (item.exact && (record.previousValue == null || record.proposedValue == null) ? '<small class="notification-value-note">Before/after values were not stored on this notice.</small>' : '') + '</div>';
-    const evidence = item.edges.map((edge) => {
-      const sources = notificationEvidenceForEdge(edge, map);
-      return sources.length ? sources.map((source) => {
-        const sourceProps = props(source);
-        return '<blockquote class="notification-evidence"><small>' + escapeHTML(edge.type) + ' · ' + escapeHTML(sourceProps.title || "Linked source evidence") + ' · ' + escapeHTML(titleCase(edge.properties?.certainty || sourceProps.certainty || "unknown")) + '</small>' + escapeHTML(sourceProps.quote || sourceProps.excerpt || "No quote stored in this artifact.") + '</blockquote>';
-      }).join("") : '<div class="notification-evidence missing"><small>' + escapeHTML(edge.type) + ' · Source evidence not linked</small>The graph stores this relationship, but no linked quote was found for it.</div>';
-    }).join("");
-    return '<section class="impact-detail-block"><div class="impact-detail-heading"><div><small>' + (item.exact ? 'NOTICE-LINKED DECISION' : 'CANDIDATE GRAPH CONTEXT') + '</small><h3>' + escapeHTML(title) + '</h3></div><span class="status-chip ' + (item.exact ? 'confirmed' : 'inferred') + '">' + (item.exact ? 'Linked on notice' : 'Candidate') + '</span></div>' + change + '<div class="impact-path-label">Stored dependency path</div>' + renderPath(item.path) + '<div class="notification-evidence-list">' + evidence + '</div></section>';
-  }).join("");
-  const noticeDecision = record.decisionId ? nodes.get(String(record.decisionId)) : null;
-  const recordedChange = record.previousValue != null && record.proposedValue != null
-    ? '<div class="notification-value-change"><small>RECORDED DECISION CHANGE</small><strong>' + escapeHTML(String(record.previousValue)) + ' <span>→</span> ' + escapeHTML(String(record.proposedValue)) + '</strong></div>'
-    : "";
-  const missingPath = !paths.length
-    ? '<div class="impact-detail-banner"><strong>No matching current path found</strong><span>The loaded graph did not return a dependency path from this task to the decision stored on the notice.</span></div>' + (noticeDecision
-      ? '<section class="impact-detail-block"><div class="impact-detail-heading"><div><small>NOTICE-LINKED DECISION</small><h3>' + escapeHTML(nodeTitle(noticeDecision)) + '</h3></div><span class="status-chip confirmed">Linked on notice</span></div>' + (recordedChange || '<div class="notification-value-change"><small>CURRENT DECISION VALUE</small><strong>' + escapeHTML(props(noticeDecision).value == null ? "Value not recorded" : String(props(noticeDecision).value)) + '</strong><small class="notification-value-note">Before/after values were not stored on this notice.</small></div>') + '</section>'
-      : (recordedChange ? '<section class="impact-detail-block"><div class="impact-detail-heading"><div><small>DECISION RECORD UNAVAILABLE</small><h3>Decision details are not in the current graph</h3></div><span class="status-chip review">From notice</span></div>' + recordedChange + '</section>' : ""))
-    : "";
-  const sourceNote = record.decisionId
-    ? "The decision link and any recorded before/after values come from this notification record. The task, any matching path, and linked quotes come from the current Relate graph."
-    : "This older notification does not store its source decision. Candidate paths below are current graph context, not proof of which change created the notice.";
-  return '<div class="notification-impact-detail"><div class="impact-detail-banner"><strong>Affected task</strong><span>Review the saved work item and its graph path before acknowledging.</span></div><section class="impact-detail-block"><h3>' + escapeHTML(nodeTitle(task)) + '</h3><div class="notification-task-meta"><span><small>OWNER</small><strong>' + escapeHTML(ownerName) + '</strong></span><span><small>DUE</small><strong>' + escapeHTML(dateLabel(taskProps.dueAt)) + '</strong></span><span><small>STATUS</small><strong>' + escapeHTML(titleCase(taskProps.status || "not recorded")) + '</strong></span></div></section>' + (pathCards || missingPath) + '<p class="notification-source-note">' + escapeHTML(sourceNote) + '</p></div>';
+  return '<div class="notification-impact-detail"><div class="impact-detail-banner"><strong>Details unavailable</strong><span>No saved contradiction is linked to this notice.</span></div></div>';
 }
 
 async function reviewNotification(notificationId) {
@@ -713,12 +646,21 @@ async function reviewNotification(notificationId) {
   const record = props(notice);
   modal("Review impact", '<div class="loading-state" role="status" aria-live="polite"><div class="loader" aria-hidden="true"></div><p>Reading the affected work and stored dependency path from Relate…</p></div>', button("Close", "close-modal", "secondary-button"));
   try {
+    if (record.kind === "decision_ripple") {
+      const review = await api("/api/notifications/" + encodeURIComponent(notificationId) + "/review");
+      const decision = review.proof?.decision;
+      const footer = button("Close", "close-modal", "secondary-button") + (review.canAcknowledge
+        ? button(escapeHTML("Acknowledge v" + decision.version), "ack-notification", "primary-button", ' data-id="' + escapeHTML(notificationId) + '" data-decision-id="' + escapeHTML(decision.id) + '" data-version="' + escapeHTML(decision.version) + '"')
+        : "");
+      modal("Review decision impact", renderDecisionReview(review), footer);
+      return;
+    }
     const map = await api("/api/map");
     const acknowledged = record.status === "acknowledged";
     const footer = button("Close", "close-modal", "secondary-button") + (acknowledged
       ? '<span class="status-label acknowledged-label">Already acknowledged</span>'
       : button("Acknowledge", "ack-notification", "primary-button", ' data-id="' + escapeHTML(notificationId) + '"'));
-    modal("Review impact", notificationImpactMarkup(notice, map), footer);
+    modal("Review impact", renderResolutionReview(notice, map), footer);
   } catch (error) {
     modal("Review impact", '<div class="error-state" role="alert"><strong>Could not load graph details</strong><p>' + escapeHTML(error.message) + '</p><p>This notification remains unacknowledged.</p></div>', button("Close", "close-modal", "secondary-button"));
   }
@@ -819,20 +761,32 @@ function renderMapPage() {
     '<div class="map-layout"><section class="panel graph-panel"><div class="map-controls"><span class="legend-item"><i class="legend-swatch confirmed"></i>Confirmed</span><span class="legend-item"><i class="legend-swatch inferred"></i>Inferred</span><span class="legend-item"><i class="legend-swatch unknown"></i>Unknown</span><span class="map-visible-count">' + escapeHTML(String(nodes.length)) + ' of ' + escapeHTML(String(allNodes.length)) + ' records</span></div><div class="graph-canvas"><svg class="nexus-graph-svg" viewBox="0 0 ' + maxX + ' ' + maxY + '" role="img" aria-label="Interactive project knowledge graph"><defs><marker id="nexus-map-arrow-confirmed" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7 Z"></path></marker><marker id="nexus-map-arrow-inferred" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7 Z"></path></marker><marker id="nexus-map-arrow-unknown" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7 Z"></path></marker></defs>' + edgeSvg + nodeSvg + '</svg></div><div class="map-legend">' + labels.map((label) => '<span class="legend-item"><i class="legend-swatch ' + escapeHTML(label.toLowerCase()) + '"></i>' + escapeHTML(label) + '</span>').join("") + '</div>' + (allNodes.length > limit ? '<div class="subtle-note">Showing the first ' + limit + ' records to keep this view readable. The full persistent graph remains available to inspect.</div>' : "") + '</section><aside class="panel map-detail">' + detail + '</aside></div>';
 }
 
+function renderRevisionProgress(progress) {
+  if (!progress || progress.reviews.length === 0) return "";
+  const total = progress.acknowledged + progress.pending + progress.historical;
+  const statusWords = { acknowledged: "Acknowledged", pending: "Waiting for review", historical: "Superseded without acknowledgement", legacy: "Legacy · no version-bound proof" };
+  const name = total > 0 ? progress.acknowledged + " of " + total + " owner reviews acknowledged for this version" : "Earlier notices without version-bound proof";
+  const items = progress.reviews.map((review) => '<li><strong>' + escapeHTML(review.task) + '</strong><small>' +
+    escapeHTML(review.owner) + ' · ' + escapeHTML(statusWords[review.status] || "Unrecorded") + '</small></li>').join("");
+  return '<details class="revision-progress"><summary>' + escapeHTML(name) + '</summary><ul>' + items + '</ul></details>';
+}
+
 function renderDecisionsPage() {
   const decisions = app.state.decisions || [];
   const active = app.history && app.history.current || decisions[0];
   const history = app.history && app.history.items || [];
+  const progressById = new Map((app.history?.progress || []).map((r) => [r.decisionId, r]));
   const timeline = history.slice().sort((a, b) => Number(props(a).version || 0) - Number(props(b).version || 0)).map((item, index) => {
     const p = props(item);
     const approval = p.approvedBy
       ? '<small class="approval-record">Approved by ' + escapeHTML(p.approvedBy) + (p.approvedAt ? ' · ' + escapeHTML(dateLabel(p.approvedAt)) : '') + '</small>'
       : '';
-    return '<div class="timeline-row ' + (p.current ? "timeline-current" : "timeline-old") + '"><span class="timeline-node"></span><div class="timeline-copy"><div><strong>Version ' + escapeHTML(String(p.version || index + 1)) + ' · ' + escapeHTML(p.status || "recorded") + '</strong><span>' + escapeHTML(dateLabel(p.updatedAt)) + '</span></div><h3>' + escapeHTML(p.value) + '</h3><p>' + escapeHTML(p.reason || p.quote || "No rationale was attached to this version.") + '</p><small>Proposed by ' + escapeHTML(p.proposedBy || "Unknown") + '</small>' + approval + '</div></div>';
+    return '<div class="timeline-row ' + (p.current ? "timeline-current" : "timeline-old") + '"><span class="timeline-node"></span><div class="timeline-copy"><div><strong>Version ' + escapeHTML(String(p.version || index + 1)) + ' · ' + escapeHTML(p.status || "recorded") + '</strong><span>' + escapeHTML(dateLabel(p.updatedAt)) + '</span></div><h3>' + escapeHTML(p.value) + '</h3><p>' + escapeHTML(p.reason || p.quote || "No rationale was attached to this version.") + '</p><small>Proposed by ' + escapeHTML(p.proposedBy || "Unknown") + '</small>' + approval + renderRevisionProgress(progressById.get(item.id)) + '</div></div>';
   }).join("");
   const activeProperties = props(active);
   const canApprove = activeProperties.current === true && activeProperties.status === "proposed";
-  const pageActions = button("Add decision", "create-decision", "secondary-button") +
+  const pageActions = (app.history && active ? button("Refresh reviews", "load-history", "secondary-button", ' data-id="' + escapeHTML(active.id) + '"') : "") +
+    button("Add decision", "create-decision", "secondary-button") +
     (canApprove ? button("Approve proposal", "approve-decision", "primary-button", ' data-id="' + escapeHTML(active.id) + '"') : "");
   return header("DECISION TIME MACHINE", "The history behind the call.", "Each decision change creates a new version and keeps the superseded value, rationale, and approval record in the graph.", pageActions) +
     '<div class="two-col"><section class="panel"><div class="panel-header"><div><div class="panel-title">Current decisions</div><div class="panel-subtitle">Choose a chain to review its history</div></div></div><div class="decision-list">' + (decisions.length ? decisions.map((decision) => {
@@ -1064,12 +1018,16 @@ async function handleClick(event) {
       const notificationId = target.dataset.id;
       target.disabled = true;
       target.textContent = "Saving acknowledgement…";
-      await api("/api/notifications/" + encodeURIComponent(notificationId) + "/ack", postOptions({}));
+      const version = target.dataset.version;
+      await api("/api/notifications/" + encodeURIComponent(notificationId) + "/ack", postOptions(
+        version ? { decisionId: target.dataset.decisionId, decisionVersion: Number(version) } : {}
+      ));
       closeModal();
-      await refreshState(); renderPage(); toast("Acknowledgement recorded separately from review.");
+      await refreshState(); renderPage(); toast(version ? "Acknowledgement recorded for decision v" + version + "." : "Acknowledgement recorded.");
     } else if (action === "load-history") {
+      await refreshState();
       const result = await api("/api/decisions/history?id=" + encodeURIComponent(target.dataset.id));
-      app.history = { items: result.history, current: (app.state.decisions || []).find((row) => row.id === target.dataset.id) || result.history.find((row) => props(row).current) };
+      app.history = { items: result.history, progress: result.reviewProgress, current: result.history.find((row) => props(row).current) || (app.state.decisions || []).find((row) => row.id === target.dataset.id) };
       renderPage();
     } else if (action === "ask-suggestion") {
       await askGraphQuestion(target.dataset.question);
@@ -1079,7 +1037,7 @@ async function handleClick(event) {
       await api("/api/decisions/" + encodeURIComponent(decisionId) + "/approve", postOptions({}));
       await refreshState();
       const result = await api("/api/decisions/history?id=" + encodeURIComponent(decisionId));
-      app.history = { items: result.history, current: (app.state.decisions || []).find((row) => row.id === decisionId) || result.history.find((row) => props(row).current) };
+      app.history = { items: result.history, progress: result.reviewProgress, current: (app.state.decisions || []).find((row) => row.id === decisionId) || result.history.find((row) => props(row).current) };
       renderPage();
       toast("Decision approval recorded in the history.");
     } else if (action === "select-map-node") {
@@ -1103,7 +1061,10 @@ async function handleClick(event) {
   } catch (error) {
     if (action === "ack-notification") {
       target.disabled = false;
-      target.textContent = "Acknowledge";
+      target.textContent = target.dataset.version ? "Acknowledge v" + target.dataset.version : "Acknowledge";
+      if (target.dataset.version && error.status === 409) {
+        await refreshState(); renderPage(); await reviewNotification(target.dataset.id);
+      }
     }
     toast(error.message || "That action could not be completed.", "error");
   }
@@ -1126,6 +1087,7 @@ async function handleSubmit(event) {
   if (form.id === "auth-form") {
     event.preventDefault();
     const body = { name: $("#auth-name").value, password: $("#auth-password").value };
+    if (app.authMode === "create") body.inviteCode = $("#auth-invite-code").value.trim();
     try {
       await api(app.authMode === "create" ? "/api/auth/register" : "/api/auth/login", postOptions(body));
       await openWorkspace();
@@ -1333,6 +1295,7 @@ document.addEventListener("input", (event) => {
   if (event.target && event.target.id === "ripple-value") invalidateRipplePreview();
 });
 
+$("#auth-invite-code").addEventListener("input", syncAuthSubmit);
 $("#auth-toggle").addEventListener("click", () => {
   app.authMode = app.authMode === "create" ? "login" : "create";
   $("#auth-error").hidden = true;
@@ -1346,7 +1309,8 @@ $("#open-demo").addEventListener("click", async () => {
     showAuth("The sample workspace could not start. " + error.message);
   }
 });
-$("#mobile-menu").addEventListener("click", () => $("#sidebar").classList.toggle("open"));
+$("#mobile-menu").addEventListener("click", () => { setSidebar(true); $("#mobile-close-nav").focus(); });
+$("#mobile-close-nav").addEventListener("click", () => { setSidebar(false); $("#mobile-menu").focus(); });
 $("#workspace-switcher").addEventListener("click", openWorkspaces);
 $("#invite-button").addEventListener("click", createInvite);
 $("#open-inspector").addEventListener("click", openInspector);
@@ -1364,7 +1328,7 @@ document.addEventListener("keydown", (event) => {
   }
   if (event.key === "Escape") {
     closeModal();
-    $("#sidebar").classList.remove("open");
+    setSidebar(false);
     $("#inspector").hidden = true;
     $("#app-shell").classList.remove("inspector-expanded");
   }

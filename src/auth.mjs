@@ -62,6 +62,9 @@ export function registerAccount({ name, password, inviteCode }) {
   if (cleanName.length < 2 || cleanName.length > 48) throw Object.assign(new Error("Use a name between 2 and 48 characters."), { status: 400 });
   if (!validatePassword(password)) throw Object.assign(new Error("Use a password between 12 and 128 characters."), { status: 400 });
   const state = readState();
+  if (state.users.some((entry) => entry.name.toLowerCase() === cleanName.toLowerCase())) {
+    throw Object.assign(new Error("An account already uses that name. Sign in or choose a different name."), { status: 409 });
+  }
   const userId = `user-${randomUUID()}`;
   const personId = `person-${userId}`;
   let workspace = null;
@@ -91,7 +94,7 @@ export function loginAccount({ name, password, remoteAddress = "local" }) {
   const user = state.users.find((entry) => entry.name.toLowerCase() === String(name ?? "").trim().toLowerCase());
   if (!user || typeof password !== "string" || !passwordMatches(password, user.password)) throw Object.assign(new Error("The name or password is not correct."), { status: 401 });
   const workspace = state.workspaces.find((entry) => entry.id === user.workspaceIds[0]);
-  return { ...newSession({ demo: false, workspaceId: workspace.id, userId: user.id, personId: user.personId, displayName: user.name, role: "Workspace owner" }), user: { id: user.id, name: user.name }, workspace };
+  return { ...newSession({ demo: false, workspaceId: workspace.id, userId: user.id, personId: user.personId, displayName: user.name, role: workspace.ownerId === user.id ? "Workspace owner" : "Workspace member" }), user: { id: user.id, name: user.name }, workspace };
 }
 
 export function sessionForToken(token) {
